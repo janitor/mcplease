@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
 use mcplease::{
-    catalog::ToolCatalog,
+    catalog::{rewrite_tool_references, ToolCatalog},
     error::Result,
     mcp::Tool,
     router::ToolRouter,
@@ -14,9 +14,99 @@ use tokio::sync::Mutex;
 fn tool(name: &str) -> Tool {
     Tool {
         name: name.to_string(),
-        description: Some(format!("{name} description")),
+        description: Some("Upstream tool".to_string()),
         input_schema: json!({"type": "object"}),
     }
+}
+
+#[test]
+fn rewrite_replaces_backtick_quoted_and_bare_tool_names() {
+    let names = vec![
+        "list_connections".to_string(),
+        "query".to_string(),
+    ];
+
+    let input = "Call `list_connections` first, then \"query\", then query.";
+    let output = rewrite_tool_references(input, "tablepro", &names);
+
+    assert_eq!(
+        output,
+        "Call `tablepro_list_connections` first, then \"tablepro_query\", then tablepro_query."
+    );
+}
+
+#[test]
+fn rewrite_prefers_longer_tool_names_first() {
+    let names = vec![
+        "search".to_string(),
+        "search_repositories".to_string(),
+    ];
+
+    let input = "Use `search_repositories` and `search`.";
+    let output = rewrite_tool_references(input, "github", &names);
+
+    assert_eq!(
+        output,
+        "Use `github_search_repositories` and `github_search`."
+    );
+}
+
+#[test]
+fn rewrite_does_not_touch_unknown_names() {
+    let names = vec!["query".to_string()];
+
+    let input = "See fibery_search for cross-upstream usage.";
+    let output = rewrite_tool_references(input, "tablepro", &names);
+
+    assert_eq!(output, input);
+}
+
+#[test]
+fn rewrite_does_not_replace_substring_inside_longer_identifier() {
+    let names = vec!["search".to_string()];
+
+    let input = "Use github_search when already prefixed.";
+    let output = rewrite_tool_references(input, "github", &names);
+
+    assert_eq!(output, input);
+}
+
+#[test]
+fn catalog_rewrites_intra_upstream_tool_references_in_description() {
+    let mut catalog = ToolCatalog::default();
+    catalog
+        .add_upstream_tools(
+            "tablepro",
+            vec![
+                Tool {
+                    name: "list_connections".to_string(),
+                    description: Some(
+                        "Lists connections. Use query after `list_connections`.".to_string(),
+                    ),
+                    input_schema: json!({"type": "object"}),
+                },
+                Tool {
+                    name: "query".to_string(),
+                    description: Some("Run query once list_connections is ready.".to_string()),
+                    input_schema: json!({"type": "object"}),
+                },
+            ],
+        )
+        .unwrap();
+
+    let mut tools = catalog.list_tools();
+    tools.sort_by(|a, b| a.name.cmp(&b.name));
+
+    assert_eq!(tools[0].name, "tablepro_list_connections");
+    assert_eq!(
+        tools[0].description.as_deref(),
+        Some("Lists connections. Use tablepro_query after `tablepro_list_connections`.")
+    );
+    assert_eq!(tools[1].name, "tablepro_query");
+    assert_eq!(
+        tools[1].description.as_deref(),
+        Some("Run tablepro_query once tablepro_list_connections is ready.")
+    );
 }
 
 #[test]
@@ -28,7 +118,7 @@ fn catalog_namespaces_tools_and_preserves_original_name() {
 
     let tools = catalog.list_tools();
     assert_eq!(tools[0].name, "github_search");
-    assert_eq!(tools[0].description.as_deref(), Some("search description"));
+    assert_eq!(tools[0].description.as_deref(), Some("Upstream tool"));
 
     let mapping = catalog.resolve("github_search").unwrap();
     assert_eq!(mapping.namespace, "github");
