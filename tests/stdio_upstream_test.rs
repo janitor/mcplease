@@ -43,10 +43,49 @@ for line in sys.stdin:
         }), flush=True)
 "#;
 
-fn write_fake_server() -> (TempDir, PathBuf) {
+const INIT_THEN_EXIT_ON_STDIN_CLOSE: &str = r#"#!/usr/bin/env python3
+import json
+import sys
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("method") == "initialize" and msg.get("id") is not None:
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": msg["id"],
+            "result": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "serverInfo": {"name": "fake", "version": "0.1.0"},
+            },
+        }), flush=True)
+"#;
+
+const INIT_THEN_HANG_ON_STDIN_CLOSE: &str = r#"#!/usr/bin/env python3
+import json
+import sys
+import time
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("method") == "initialize" and msg.get("id") is not None:
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": msg["id"],
+            "result": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "serverInfo": {"name": "fake", "version": "0.1.0"},
+            },
+        }), flush=True)
+
+time.sleep(3600)
+"#;
+
+fn write_fake_server(script: &str) -> (TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fake_mcp.py");
-    fs::write(&path, FAKE_MCP_SERVER).unwrap();
+    fs::write(&path, script).unwrap();
     let mut perms = fs::metadata(&path).unwrap().permissions();
     perms.set_mode(0o755);
     fs::set_permissions(&path, perms).unwrap();
@@ -55,7 +94,7 @@ fn write_fake_server() -> (TempDir, PathBuf) {
 
 #[tokio::test]
 async fn stdio_upstream_lists_and_calls_tools() {
-    let (_dir, script) = write_fake_server();
+    let (_dir, script) = write_fake_server(FAKE_MCP_SERVER);
     let upstream = StdioUpstream::new(
         "fake",
         script.to_string_lossy().to_string(),
@@ -72,4 +111,33 @@ async fn stdio_upstream_lists_and_calls_tools() {
         .await
         .unwrap();
     assert_eq!(result["content"][0]["text"], "ok");
+}
+
+#[tokio::test]
+async fn stdio_upstream_shutdown_waits_for_process_exit() {
+    let (_dir, script) = write_fake_server(INIT_THEN_EXIT_ON_STDIN_CLOSE);
+    let upstream = StdioUpstream::new(
+        "fake",
+        script.to_string_lossy().to_string(),
+        vec![],
+        BTreeMap::new(),
+    );
+
+    upstream.initialize().await.unwrap();
+    upstream.shutdown().await.unwrap();
+    upstream.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn stdio_upstream_shutdown_kills_on_timeout() {
+    let (_dir, script) = write_fake_server(INIT_THEN_HANG_ON_STDIN_CLOSE);
+    let upstream = StdioUpstream::new(
+        "fake",
+        script.to_string_lossy().to_string(),
+        vec![],
+        BTreeMap::new(),
+    );
+
+    upstream.initialize().await.unwrap();
+    upstream.shutdown().await.unwrap();
 }

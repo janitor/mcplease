@@ -1,4 +1,10 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+};
 
 use async_trait::async_trait;
 use mcplease::{
@@ -6,6 +12,7 @@ use mcplease::{
     error::{McpleaseError, Result},
     mcp::Tool,
     registry::discover_with_factory,
+    router::ToolRouter,
     upstream::{BoxedUpstream, UpstreamTransport},
 };
 use serde_json::{json, Value};
@@ -14,6 +21,7 @@ use url::Url;
 struct FakeUpstream {
     fail_initialize: bool,
     fail_list: bool,
+    shutdown_calls: Option<Arc<AtomicUsize>>,
 }
 
 #[async_trait]
@@ -38,6 +46,13 @@ impl UpstreamTransport for FakeUpstream {
 
     async fn call_tool(&self, _original_name: &str, _arguments: Value) -> Result<Value> {
         Ok(json!({}))
+    }
+
+    async fn shutdown(&self) -> Result<()> {
+        if let Some(calls) = &self.shutdown_calls {
+            calls.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(())
     }
 }
 
@@ -64,6 +79,7 @@ async fn discovery_omits_failed_upstreams_but_keeps_healthy_ones() {
         let upstream: BoxedUpstream = Arc::new(FakeUpstream {
             fail_initialize: namespace == "linear",
             fail_list: false,
+            shutdown_calls: None,
         });
         upstream
     })
@@ -98,6 +114,7 @@ async fn discovery_skips_disabled_upstreams() {
         let upstream: BoxedUpstream = Arc::new(FakeUpstream {
             fail_initialize: false,
             fail_list: false,
+            shutdown_calls: None,
         });
         let _ = namespace;
         upstream
@@ -108,6 +125,36 @@ async fn discovery_skips_disabled_upstreams() {
     assert!(discovery.upstreams.contains_key("github"));
     assert!(!discovery.upstreams.contains_key("linear"));
     assert!(discovery.unhealthy.is_empty());
+}
+
+#[tokio::test]
+async fn router_shutdown_all_calls_each_upstream() {
+    let shutdown_calls = Arc::new(AtomicUsize::new(0));
+    let config = AppConfig {
+        version: 1,
+        server: ServerConfig {
+            listen: "127.0.0.1:7331".parse().unwrap(),
+        },
+        upstreams: BTreeMap::from([(
+            "github".to_string(),
+            upstream_config("http://127.0.0.1:1/mcp", true),
+        )]),
+    };
+
+    let calls = shutdown_calls.clone();
+    let discovery = discover_with_factory(&config, move |_, _| {
+        Arc::new(FakeUpstream {
+            fail_initialize: false,
+            fail_list: false,
+            shutdown_calls: Some(calls.clone()),
+        })
+    })
+    .await;
+
+    let router = ToolRouter::new(discovery.catalog, discovery.upstreams);
+    router.shutdown_all().await;
+
+    assert_eq!(shutdown_calls.load(Ordering::SeqCst), 1);
 }
 
 fn upstream_config(url: &str, enabled: bool) -> UpstreamConfig {

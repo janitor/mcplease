@@ -73,6 +73,31 @@ async fn server_answers_cors_preflight_for_root_endpoint() {
 }
 
 #[tokio::test]
+async fn server_accepts_initialized_notification() {
+    let router = ToolRouter::new(ToolCatalog::default(), BTreeMap::new());
+    let response = app(router)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "method": "notifications/initialized",
+                        "params": {}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
 async fn root_endpoint_accepts_mcp_post_requests() {
     let router = ToolRouter::new(ToolCatalog::default(), BTreeMap::new());
 

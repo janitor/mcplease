@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
+use tracing::warn;
 
 use crate::{
     catalog::ToolCatalog,
@@ -35,5 +36,13 @@ impl ToolRouter {
             .ok_or_else(|| McpleaseError::UnknownNamespace(namespace.to_string()))?;
 
         upstream.call_tool(&mapping.original_name, arguments).await
+    }
+
+    pub async fn shutdown_all(&self) {
+        for (namespace, upstream) in &self.upstreams {
+            if let Err(error) = upstream.shutdown().await {
+                warn!(%namespace, error = %error, "upstream shutdown failed");
+            }
+        }
     }
 }

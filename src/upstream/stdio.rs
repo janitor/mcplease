@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, process::Stdio};
+use std::{collections::BTreeMap, process::Stdio, time::Duration};
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -6,6 +6,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
     sync::Mutex,
+    time::timeout,
 };
 use tracing::debug;
 
@@ -14,6 +15,8 @@ use crate::{
     mcp::{JsonRpcId, JsonRpcResponse, Tool, ToolsListResult, PROTOCOL_VERSION},
     upstream::UpstreamTransport,
 };
+
+const STDIO_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct StdioUpstream {
     namespace: String,
@@ -272,5 +275,40 @@ impl UpstreamTransport for StdioUpstream {
             }),
         )
         .await
+    }
+
+    async fn shutdown(&self) -> Result<()> {
+        let mut guard = self.session.lock().await;
+        let Some(mut session) = guard.take() else {
+            return Ok(());
+        };
+
+        let namespace = self.namespace.clone();
+        drop(session.stdin);
+        debug!(namespace = %namespace, "closed stdio upstream stdin");
+
+        match timeout(STDIO_SHUTDOWN_TIMEOUT, session._child.wait()).await {
+            Ok(Ok(status)) => {
+                debug!(namespace = %namespace, ?status, "stdio upstream exited");
+                Ok(())
+            }
+            Ok(Err(source)) => Err(McpleaseError::UpstreamStdio {
+                namespace,
+                message: format!("failed waiting for process exit: {source}"),
+            }),
+            Err(_) => {
+                debug!(namespace = %namespace, "stdio upstream shutdown timed out, killing");
+                session
+                    ._child
+                    .kill()
+                    .await
+                    .map_err(|source| McpleaseError::UpstreamStdio {
+                        namespace: namespace.clone(),
+                        message: format!("failed to kill process: {source}"),
+                    })?;
+                let _ = session._child.wait().await;
+                Ok(())
+            }
+        }
     }
 }

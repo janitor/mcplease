@@ -22,6 +22,27 @@ struct Args {
     log_level: Option<String>,
 }
 
+async fn shutdown_signal() {
+    let ctrl_c = tokio::signal::ctrl_c();
+
+    #[cfg(unix)]
+    {
+        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("failed to install SIGTERM handler");
+        tokio::select! {
+            _ = ctrl_c => {},
+            _ = sigterm.recv() => {},
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        ctrl_c.await.expect("failed to listen for ctrl-c");
+    }
+
+    info!("shutdown signal received");
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
@@ -43,9 +64,16 @@ async fn main() -> anyhow::Result<()> {
         "upstream discovery finished"
     );
     let router = ToolRouter::new(discovery.catalog, discovery.upstreams);
+    let shutdown_router = router.clone();
     let listener = TcpListener::bind(config.server.listen).await?;
     info!(listen = %config.server.listen, "mcplease listening");
 
-    serve(listener, app(router)).await?;
+    serve(listener, app(router))
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+
+    info!("shutting down upstreams");
+    shutdown_router.shutdown_all().await;
+    info!("mcplease stopped");
     Ok(())
 }

@@ -1,10 +1,16 @@
-use axum::{extract::State, routing::post, Json, Router};
+use axum::{
+    extract::State,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::post,
+    Json, Router,
+};
 use serde_json::{json, Value};
 use tower_http::cors::CorsLayer;
 use tracing::{debug, warn};
 
 use crate::{
-    mcp::{error, success, JsonRpcId, JsonRpcRequest, JsonRpcResponse, PROTOCOL_VERSION},
+    mcp::{error, success, JsonRpcRequest, JsonRpcResponse, PROTOCOL_VERSION},
     router::ToolRouter,
 };
 
@@ -24,12 +30,16 @@ pub fn app(router: ToolRouter) -> Router {
 async fn handle_mcp(
     State(state): State<AppState>,
     Json(request): Json<JsonRpcRequest>,
-) -> Json<JsonRpcResponse> {
-    let id = request.id.unwrap_or(JsonRpcId::Number(0));
+) -> Response {
+    if request.id.is_none() {
+        return handle_notification(&request.method);
+    }
+
+    let id = request.id.unwrap();
     debug!(method = %request.method, id = ?id, "received mcp request");
 
     match request.method.as_str() {
-        "initialize" => Json(success(
+        "initialize" => json_response(success(
             id,
             json!({
                 "protocolVersion": PROTOCOL_VERSION,
@@ -42,7 +52,7 @@ async fn handle_mcp(
                 }
             }),
         )),
-        "tools/list" => Json(success(
+        "tools/list" => json_response(success(
             id,
             json!({
                 "tools": state.router.catalog().list_tools()
@@ -58,21 +68,35 @@ async fn handle_mcp(
 
             let Some(name) = name else {
                 warn!("tools/call missing params.name");
-                return Json(error(id, -32602, "tools/call requires params.name"));
+                return json_response(error(id, -32602, "tools/call requires params.name"));
             };
 
             debug!(tool = %name, "routing tools/call");
             match state.router.call(name, arguments).await {
-                Ok(result) => Json(success(id, result)),
+                Ok(result) => json_response(success(id, result)),
                 Err(err) => {
                     warn!(tool = %name, error = %err, "tools/call failed");
-                    Json(error(id, -32000, err.to_string()))
+                    json_response(error(id, -32000, err.to_string()))
                 }
             }
         }
         other => {
             warn!(method = %other, "unknown mcp method");
-            Json(error(id, -32601, format!("method not found: {other}")))
+            json_response(error(id, -32601, format!("method not found: {other}")))
         }
     }
+}
+
+fn handle_notification(method: &str) -> Response {
+    if method == "notifications/initialized" || method.starts_with("notifications/") {
+        debug!(method, "received mcp notification");
+        return StatusCode::ACCEPTED.into_response();
+    }
+
+    warn!(method, "unknown mcp notification");
+    StatusCode::ACCEPTED.into_response()
+}
+
+fn json_response(response: JsonRpcResponse) -> Response {
+    Json(response).into_response()
 }

@@ -15,4 +15,8 @@ pub trait UpstreamTransport: Send + Sync {
     async fn initialize(&self) -> Result<()>;
     async fn list_tools(&self) -> Result<Vec<Tool>>;
     async fn call_tool(&self, original_name: &str, arguments: Value) -> Result<Value>;
+
+    async fn shutdown(&self) -> Result<()> {
+        Ok(())
+    }
 }

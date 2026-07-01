@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, CONTENT_TYPE};
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
-use tracing::debug;
+use tracing::{debug, warn};
 use url::Url;
 
 use crate::{
@@ -215,5 +215,38 @@ impl UpstreamTransport for HttpUpstream {
             }),
         )
         .await
+    }
+
+    async fn shutdown(&self) -> Result<()> {
+        let session_id = self.session_id.lock().await.clone();
+        let Some(session_id) = session_id else {
+            return Ok(());
+        };
+
+        debug!(namespace = %self.namespace, "terminating http upstream session");
+        let response = self
+            .client
+            .delete(self.url.clone())
+            .headers(self.headers.clone())
+            .header("Mcp-Session-Id", session_id)
+            .header("MCP-Protocol-Version", PROTOCOL_VERSION)
+            .send()
+            .await
+            .map_err(|source| McpleaseError::UpstreamHttp {
+                namespace: self.namespace.clone(),
+                source,
+            })?;
+
+        let status = response.status();
+        if status.is_success() || status == reqwest::StatusCode::METHOD_NOT_ALLOWED {
+            Ok(())
+        } else {
+            warn!(
+                namespace = %self.namespace,
+                %status,
+                "http upstream session delete returned unexpected status"
+            );
+            Ok(())
+        }
     }
 }
