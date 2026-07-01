@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{io, path::PathBuf};
 
 use axum::serve;
 use clap::{Parser, Subcommand};
@@ -135,15 +135,94 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
     let listener = TcpListener::bind(config.server.listen).await?;
     info!(listen = %config.server.listen, "mcplease listening");
 
-    serve(listener, app(router, sessions, stats_sender))
+    let server_result = serve(listener, app(router, sessions, stats_sender))
         .with_graceful_shutdown(shutdown_signal())
-        .await?;
+        .await;
 
+    finish_server(server_result, shutdown_router, stats_recorder).await
+}
+
+async fn finish_server(
+    server_result: io::Result<()>,
+    shutdown_router: ToolRouter,
+    stats_recorder: Option<StatsRecorder>,
+) -> anyhow::Result<()> {
     info!("shutting down upstreams");
     shutdown_router.shutdown_all().await;
     if let Some(recorder) = stats_recorder {
         recorder.shutdown();
     }
+    server_result?;
     info!("mcplease stopped");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::BTreeMap,
+        io,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        },
+    };
+
+    use async_trait::async_trait;
+    use mcplease::{
+        catalog::ToolCatalog,
+        error::Result,
+        mcp::Tool,
+        router::ToolRouter,
+        upstream::{BoxedUpstream, UpstreamTransport},
+    };
+    use serde_json::Value;
+
+    use super::finish_server;
+
+    struct ShutdownCountingUpstream {
+        shutdown_calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl UpstreamTransport for ShutdownCountingUpstream {
+        async fn initialize(&self) -> Result<()> {
+            Ok(())
+        }
+
+        async fn list_tools(&self) -> Result<Vec<Tool>> {
+            Ok(Vec::new())
+        }
+
+        async fn call_tool(&self, _original_name: &str, _arguments: Value) -> Result<Value> {
+            Ok(Value::Null)
+        }
+
+        async fn shutdown(&self) -> Result<()> {
+            self.shutdown_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn cleanup_runs_even_when_server_returns_error() {
+        let shutdown_calls = Arc::new(AtomicUsize::new(0));
+        let upstream: BoxedUpstream = Arc::new(ShutdownCountingUpstream {
+            shutdown_calls: shutdown_calls.clone(),
+        });
+        let router = ToolRouter::new(
+            ToolCatalog::default(),
+            BTreeMap::from([("github".to_string(), upstream)]),
+        );
+
+        let result = finish_server(
+            Err(io::Error::new(io::ErrorKind::Other, "serve failed")),
+            router,
+            None,
+        )
+        .await;
+
+        assert!(result.is_err());
+        assert_eq!(shutdown_calls.load(Ordering::SeqCst), 1);
+    }
 }

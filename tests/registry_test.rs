@@ -171,6 +171,36 @@ async fn router_shutdown_all_calls_each_upstream() {
     assert_eq!(shutdown_calls.load(Ordering::SeqCst), 1);
 }
 
+#[tokio::test]
+async fn discovery_shuts_down_initialized_upstream_when_list_tools_fails() {
+    let shutdown_calls = Arc::new(AtomicUsize::new(0));
+    let config = AppConfig {
+        version: 1,
+        server: ServerConfig {
+            listen: "127.0.0.1:7331".parse().unwrap(),
+        },
+        stats: test_stats_config(),
+        upstreams: BTreeMap::from([(
+            "github".to_string(),
+            upstream_config("http://127.0.0.1:1/mcp", true),
+        )]),
+    };
+
+    let calls = shutdown_calls.clone();
+    let discovery = discover_with_factory(&config, move |_, _| {
+        Arc::new(FakeUpstream {
+            fail_initialize: false,
+            fail_list: true,
+            shutdown_calls: Some(calls.clone()),
+        })
+    })
+    .await;
+
+    assert!(discovery.upstreams.is_empty());
+    assert_eq!(discovery.unhealthy, vec!["github".to_string()]);
+    assert_eq!(shutdown_calls.load(Ordering::SeqCst), 1);
+}
+
 fn upstream_config(url: &str, enabled: bool) -> UpstreamConfig {
     UpstreamConfig::Http(HttpUpstreamConfig {
         url: Url::parse(url).unwrap(),

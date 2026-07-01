@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use mcplease::upstream::{http::HttpUpstream, UpstreamTransport};
 use serde_json::json;
@@ -169,4 +169,49 @@ async fn http_upstream_shutdown_without_session_is_noop() {
     );
 
     upstream.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn http_upstream_shutdown_times_out_delayed_delete() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(json!({"method": "initialize"})))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "application/json")
+                .insert_header("mcp-session-id", "session-123")
+                .set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "fake", "version": "0.1.0"}
+                    }
+                })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("DELETE"))
+        .and(path("/mcp"))
+        .and(header("mcp-session-id", "session-123"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(60)))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let upstream = HttpUpstream::new(
+        "github",
+        format!("{}/mcp", server.uri()).parse().unwrap(),
+        BTreeMap::new(),
+    );
+
+    upstream.initialize().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), upstream.shutdown())
+        .await
+        .expect("shutdown should have its own timeout")
+        .unwrap();
 }

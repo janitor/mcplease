@@ -89,6 +89,9 @@ where
                 let tool_count = tools.len();
                 if let Err(error) = catalog.add_upstream_tools(namespace, tools) {
                     warn!(%namespace, error = %error, "failed to add upstream tools");
+                    if let Err(error) = upstream.shutdown().await {
+                        warn!(%namespace, error = %error, "upstream shutdown failed after discovery error");
+                    }
                     unhealthy.push(namespace.clone());
                     continue;
                 }
@@ -97,6 +100,9 @@ where
             }
             Err(error) => {
                 warn!(%namespace, error = %error, "upstream tools/list failed");
+                if let Err(error) = upstream.shutdown().await {
+                    warn!(%namespace, error = %error, "upstream shutdown failed after discovery error");
+                }
                 unhealthy.push(namespace.clone());
             }
         }

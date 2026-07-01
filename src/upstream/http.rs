@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, CONTENT_TYPE};
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
+use tokio::time::{timeout, Duration};
 use tracing::{debug, warn};
 use url::Url;
 
@@ -13,6 +14,8 @@ use crate::{
     mcp::{JsonRpcResponse, Tool, ToolsListResult, PROTOCOL_VERSION},
     upstream::UpstreamTransport,
 };
+
+const HTTP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub struct HttpUpstream {
     namespace: String,
@@ -281,18 +284,30 @@ impl UpstreamTransport for HttpUpstream {
         };
 
         debug!(namespace = %self.namespace, "terminating http upstream session");
-        let response = self
+        let request = self
             .client
             .delete(self.url.clone())
             .headers(self.headers.clone())
             .header("Mcp-Session-Id", session_id)
-            .header("MCP-Protocol-Version", PROTOCOL_VERSION)
-            .send()
-            .await
-            .map_err(|source| McpleaseError::UpstreamHttp {
-                namespace: self.namespace.clone(),
-                source,
-            })?;
+            .header("MCP-Protocol-Version", PROTOCOL_VERSION);
+
+        let response = match timeout(HTTP_SHUTDOWN_TIMEOUT, request.send()).await {
+            Ok(Ok(response)) => response,
+            Ok(Err(source)) => {
+                return Err(McpleaseError::UpstreamHttp {
+                    namespace: self.namespace.clone(),
+                    source,
+                });
+            }
+            Err(_) => {
+                warn!(
+                    namespace = %self.namespace,
+                    timeout_ms = HTTP_SHUTDOWN_TIMEOUT.as_millis(),
+                    "http upstream session delete timed out"
+                );
+                return Ok(());
+            }
+        };
 
         let status = response.status();
         if status.is_success() || status == reqwest::StatusCode::METHOD_NOT_ALLOWED {
