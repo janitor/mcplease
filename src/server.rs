@@ -1,5 +1,6 @@
 use axum::{extract::State, routing::post, Json, Router};
 use serde_json::{json, Value};
+use tower_http::cors::CorsLayer;
 
 use crate::{
     mcp::{error, success, JsonRpcId, JsonRpcRequest, JsonRpcResponse, PROTOCOL_VERSION},
@@ -13,8 +14,10 @@ struct AppState {
 
 pub fn app(router: ToolRouter) -> Router {
     Router::new()
+        .route("/", post(handle_mcp))
         .route("/mcp", post(handle_mcp))
         .with_state(AppState { router })
+        .layer(CorsLayer::permissive())
 }
 
 async fn handle_mcp(

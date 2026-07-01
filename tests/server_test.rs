@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use axum::{
     body::{to_bytes, Body},
-    http::{Request, StatusCode},
+    http::{header, Method, Request, StatusCode},
 };
 use mcplease::{catalog::ToolCatalog, mcp::Tool, router::ToolRouter, server::app};
 use serde_json::{json, Value};
@@ -45,10 +45,59 @@ async fn server_lists_namespaced_tools() {
     assert_eq!(value["result"]["tools"][0]["name"], "github.search");
 }
 
+#[tokio::test]
+async fn server_answers_cors_preflight_for_root_endpoint() {
+    let router = ToolRouter::new(ToolCatalog::default(), BTreeMap::new());
+
+    let response = app(router)
+        .oneshot(
+            Request::builder()
+                .method(Method::OPTIONS)
+                .uri("/")
+                .header(header::ORIGIN, "http://127.0.0.1:6274")
+                .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .unwrap(),
+        "*"
+    );
+}
+
+#[tokio::test]
+async fn root_endpoint_accepts_mcp_post_requests() {
+    let router = ToolRouter::new(ToolCatalog::default(), BTreeMap::new());
+
+    let response = app(router)
+        .oneshot(rpc_at(
+            "/",
+            "initialize",
+            json!({"protocolVersion": "2025-06-18"}),
+        ))
+        .await
+        .unwrap();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let value: Value = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(value["result"]["serverInfo"]["name"], "mcplease");
+}
+
 fn rpc(method: &str, params: Value) -> Request<Body> {
+    rpc_at("/mcp", method, params)
+}
+
+fn rpc_at(uri: &str, method: &str, params: Value) -> Request<Body> {
     Request::builder()
         .method("POST")
-        .uri("/mcp")
+        .uri(uri)
         .header("content-type", "application/json")
         .body(Body::from(
             json!({
