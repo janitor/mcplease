@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use axum::serve;
 use clap::Parser;
 use mcplease::{
-    config::load_config, config_path::resolve_from_process, registry::discover, router::ToolRouter,
-    server::app,
+    config::load_or_create_config, config_path::resolve_from_process, registry::discover,
+    router::ToolRouter, server::app,
 };
 use tokio::net::TcpListener;
 use tracing::info;
@@ -27,7 +27,7 @@ async fn main() -> anyhow::Result<()> {
 
     let config_path = resolve_from_process(args.config);
     info!(path = %config_path.display(), "loading config");
-    let config = load_config(&config_path)?;
+    let config = load_or_create_config(&config_path)?;
 
     let discovery = discover(&config).await;
     let router = ToolRouter::new(discovery.catalog, discovery.upstreams);

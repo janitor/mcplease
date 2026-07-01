@@ -9,6 +9,12 @@ use crate::{
     secrets::expand_env_refs,
 };
 
+const DEFAULT_CONFIG: &str = r#"version: 1
+server:
+  listen: 127.0.0.1:7331
+upstreams: {}
+"#;
+
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     pub version: u32,
@@ -67,6 +73,24 @@ pub fn load_config(path: &Path) -> Result<AppConfig> {
         },
         other => other,
     })
+}
+
+pub fn load_or_create_config(path: &Path) -> Result<AppConfig> {
+    if !path.exists() {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|source| McpleaseError::ConfigWrite {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+
+        std::fs::write(path, DEFAULT_CONFIG).map_err(|source| McpleaseError::ConfigWrite {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    }
+
+    load_config(path)
 }
 
 pub fn load_config_from_str<F>(yaml: &str, env_lookup: F) -> Result<AppConfig>

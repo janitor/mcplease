@@ -13,6 +13,12 @@ pub enum McpleaseError {
         source: std::io::Error,
     },
 
+    #[error("failed to write config {path}: {source}")]
+    ConfigWrite {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+
     #[error("failed to parse config {path}: {source}")]
     ConfigParse {
         path: PathBuf,

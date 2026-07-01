@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use mcplease::config::{load_config_from_str, Transport};
+use mcplease::config::{load_config_from_str, load_or_create_config, Transport};
 
 #[test]
 fn valid_config_loads_and_expands_header_env() {
@@ -89,4 +89,20 @@ upstreams:
         .to_string();
 
     assert!(err.contains("unknown variant"));
+}
+
+#[test]
+fn missing_config_file_is_created_with_empty_defaults() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("mcplease").join("config.yaml");
+
+    let config = load_or_create_config(&path).unwrap();
+
+    assert_eq!(config.version, 1);
+    assert_eq!(config.server.listen.to_string(), "127.0.0.1:7331");
+    assert!(config.upstreams.is_empty());
+
+    let contents = std::fs::read_to_string(path).unwrap();
+    assert!(contents.contains("version: 1"));
+    assert!(contents.contains("upstreams: {}"));
 }
