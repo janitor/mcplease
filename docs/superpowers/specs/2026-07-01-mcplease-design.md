@@ -136,9 +136,10 @@ On startup, `mcplease`:
 1. Reads and validates the config.
 2. Resolves configured upstream headers, including environment variable references.
 3. Creates an HTTP upstream client for each configured namespace.
-4. Calls MCP `tools/list` on each configured HTTP upstream.
-5. Publishes tools from healthy upstreams to connected clients.
-6. Omits tools from unhealthy upstreams.
+4. Performs MCP `initialize` with each configured HTTP upstream.
+5. Calls MCP `tools/list` on each initialized HTTP upstream.
+6. Publishes tools from healthy upstreams to connected clients.
+7. Omits tools from unhealthy upstreams.
 
 Tools are exposed with namespaced names:
 
@@ -185,6 +186,8 @@ If one upstream is unavailable or its `tools/list` request fails:
 - The upstream is marked unhealthy.
 - Tools from that upstream are not included in `tools/list`.
 - The failure is logged with the namespace and cause.
+
+If upstream `initialize` fails, the upstream is treated the same way as a failed `tools/list`: unhealthy, omitted from the tool catalog, and logged.
 
 For `tools/call`:
 
