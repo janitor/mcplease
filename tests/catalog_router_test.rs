@@ -22,7 +22,9 @@ fn tool(name: &str) -> Tool {
 #[test]
 fn catalog_namespaces_tools_and_preserves_original_name() {
     let mut catalog = ToolCatalog::default();
-    catalog.add_upstream_tools("github", vec![tool("search")]).unwrap();
+    catalog
+        .add_upstream_tools("github", vec![tool("search")])
+        .unwrap();
 
     let tools = catalog.list_tools();
     assert_eq!(tools[0].name, "github.search");
@@ -73,7 +75,9 @@ async fn router_calls_original_tool_name_on_matching_upstream() {
     upstreams.insert("github".to_string(), fake.clone());
 
     let mut catalog = ToolCatalog::default();
-    catalog.add_upstream_tools("github", vec![tool("search")]).unwrap();
+    catalog
+        .add_upstream_tools("github", vec![tool("search")])
+        .unwrap();
 
     let router = ToolRouter::new(catalog, upstreams);
     let result = router
@@ -91,7 +95,11 @@ async fn router_calls_original_tool_name_on_matching_upstream() {
 async fn router_rejects_tool_without_namespace_separator() {
     let router = ToolRouter::new(ToolCatalog::default(), BTreeMap::new());
 
-    let err = router.call("search", json!({})).await.unwrap_err().to_string();
+    let err = router
+        .call("search", json!({}))
+        .await
+        .unwrap_err()
+        .to_string();
 
     assert!(err.contains("invalid tool name"));
 }
@@ -99,7 +107,9 @@ async fn router_rejects_tool_without_namespace_separator() {
 #[tokio::test]
 async fn router_rejects_unknown_namespace() {
     let mut catalog = ToolCatalog::default();
-    catalog.add_upstream_tools("github", vec![tool("search")]).unwrap();
+    catalog
+        .add_upstream_tools("github", vec![tool("search")])
+        .unwrap();
     let router = ToolRouter::new(catalog, BTreeMap::new());
 
     let err = router

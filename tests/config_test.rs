@@ -44,7 +44,9 @@ upstreams:
     url: http://127.0.0.1:3101/mcp
 "#;
 
-    let err = load_config_from_str(yaml, |_| None).unwrap_err().to_string();
+    let err = load_config_from_str(yaml, |_| None)
+        .unwrap_err()
+        .to_string();
 
     assert!(err.contains("invalid upstream namespace"));
 }
@@ -63,7 +65,9 @@ upstreams:
       Authorization: "Bearer ${TOKEN}"
 "#;
 
-    let err = load_config_from_str(yaml, |_| None).unwrap_err().to_string();
+    let err = load_config_from_str(yaml, |_| None)
+        .unwrap_err()
+        .to_string();
 
     assert!(err.contains("missing environment variable TOKEN"));
 }
@@ -80,7 +84,9 @@ upstreams:
     url: http://127.0.0.1:3101/mcp
 "#;
 
-    let err = load_config_from_str(yaml, |_| None).unwrap_err().to_string();
+    let err = load_config_from_str(yaml, |_| None)
+        .unwrap_err()
+        .to_string();
 
     assert!(err.contains("unknown variant"));
 }

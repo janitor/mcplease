@@ -49,8 +49,14 @@ async fn discovery_omits_failed_upstreams_but_keeps_healthy_ones() {
             listen: "127.0.0.1:7331".parse().unwrap(),
         },
         upstreams: BTreeMap::from([
-            ("github".to_string(), upstream_config("http://127.0.0.1:1/mcp")),
-            ("linear".to_string(), upstream_config("http://127.0.0.1:2/mcp")),
+            (
+                "github".to_string(),
+                upstream_config("http://127.0.0.1:1/mcp"),
+            ),
+            (
+                "linear".to_string(),
+                upstream_config("http://127.0.0.1:2/mcp"),
+            ),
         ]),
     };
 

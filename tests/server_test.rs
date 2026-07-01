@@ -30,7 +30,9 @@ async fn server_returns_initialize_result() {
 #[tokio::test]
 async fn server_lists_namespaced_tools() {
     let mut catalog = ToolCatalog::default();
-    catalog.add_upstream_tools("github", vec![tool("search")]).unwrap();
+    catalog
+        .add_upstream_tools("github", vec![tool("search")])
+        .unwrap();
     let router = ToolRouter::new(catalog, BTreeMap::new());
 
     let response = app(router)

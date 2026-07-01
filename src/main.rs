@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use axum::serve;
 use clap::Parser;
 use mcplease::{
-    config::load_config, config_path::resolve_from_process, registry::discover,
-    router::ToolRouter, server::app,
+    config::load_config, config_path::resolve_from_process, registry::discover, router::ToolRouter,
+    server::app,
 };
 use tokio::net::TcpListener;
 use tracing::info;
