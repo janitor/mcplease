@@ -1,7 +1,12 @@
 use std::{collections::BTreeMap, time::Duration};
 
-use mcplease::upstream::{http::HttpUpstream, UpstreamTransport};
+use mcplease::{
+    oauth::{DatabaseOAuthTokenProvider, OAuthToken, OAuthTokenStore},
+    storage::open_database,
+    upstream::{http::HttpUpstream, UpstreamTransport},
+};
 use serde_json::json;
+use tempfile::NamedTempFile;
 use wiremock::{
     matchers::{body_partial_json, header, method, path},
     Mock, MockServer, ResponseTemplate,
@@ -39,6 +44,83 @@ async fn http_upstream_sends_headers_and_lists_tools() {
     let tools = upstream.list_tools().await.unwrap();
 
     assert_eq!(tools[0].name, "search");
+}
+
+#[tokio::test]
+async fn http_upstream_sends_cached_oauth_token_on_first_request() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(header("authorization", "Bearer cached-access"))
+        .and(body_partial_json(json!({"method": "tools/list"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "tools": [{
+                    "name": "search",
+                    "description": "Search",
+                    "inputSchema": {"type": "object"}
+                }]
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let db = NamedTempFile::new().unwrap();
+    let connection = open_database(db.path()).unwrap();
+    let store = OAuthTokenStore::new(connection);
+    let resource_uri = format!("{}/mcp", server.uri());
+    store
+        .save(&OAuthToken {
+            namespace: "github".to_string(),
+            resource_uri: resource_uri.clone(),
+            authorization_server: "https://auth.example.com".to_string(),
+            access_token: "cached-access".to_string(),
+            refresh_token: None,
+            token_type: "Bearer".to_string(),
+            scope: None,
+            expires_at: None,
+        })
+        .unwrap();
+
+    let upstream = HttpUpstream::new_with_bearer_token_provider(
+        "github",
+        resource_uri.parse().unwrap(),
+        BTreeMap::new(),
+        DatabaseOAuthTokenProvider::new(db.path().to_path_buf()),
+    );
+
+    let tools = upstream.list_tools().await.unwrap();
+
+    assert_eq!(tools[0].name, "search");
+}
+
+#[tokio::test]
+async fn http_upstream_reports_oauth_challenge_as_auth_required() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(json!({"method": "tools/list"})))
+        .respond_with(ResponseTemplate::new(401).insert_header(
+            "www-authenticate",
+            "Bearer resource_metadata=\"https://example.com/.well-known/oauth-protected-resource\"",
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let upstream = HttpUpstream::new(
+        "github",
+        format!("{}/mcp", server.uri()).parse().unwrap(),
+        BTreeMap::new(),
+    );
+
+    let err = upstream.list_tools().await.unwrap_err().to_string();
+
+    assert!(err.contains("upstream github requires OAuth login"));
+    assert!(err.contains("https://example.com/.well-known/oauth-protected-resource"));
 }
 
 #[tokio::test]

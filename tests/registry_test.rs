@@ -8,7 +8,9 @@ use std::{
 
 use async_trait::async_trait;
 use mcplease::{
-    config::{AppConfig, HttpUpstreamConfig, ServerConfig, StatsConfig, UpstreamConfig},
+    config::{
+        AppConfig, HttpUpstreamConfig, ServerConfig, StatsConfig, StorageConfig, UpstreamConfig,
+    },
     config_path::resolve_stats_path,
     error::{McpleaseError, Result},
     mcp::Tool,
@@ -22,12 +24,20 @@ use url::Url;
 struct FakeUpstream {
     fail_initialize: bool,
     fail_list: bool,
+    auth_required: bool,
     shutdown_calls: Option<Arc<AtomicUsize>>,
 }
 
 #[async_trait]
 impl UpstreamTransport for FakeUpstream {
     async fn initialize(&self) -> Result<()> {
+        if self.auth_required {
+            return Err(McpleaseError::UpstreamAuthRequired {
+                namespace: "github".to_string(),
+                metadata: "; metadata: https://example.com/.well-known/oauth-protected-resource"
+                    .to_string(),
+            });
+        }
         if self.fail_initialize {
             return Err(McpleaseError::InvalidConfig("init failed".to_string()));
         }
@@ -67,6 +77,15 @@ fn test_stats_config() -> StatsConfig {
     }
 }
 
+fn test_storage_config() -> StorageConfig {
+    StorageConfig {
+        path: resolve_stats_path(
+            "~/.config/mcplease/mcplease.db",
+            &std::env::var("HOME").unwrap_or_else(|_| ".".to_string()),
+        ),
+    }
+}
+
 #[tokio::test]
 async fn discovery_omits_failed_upstreams_but_keeps_healthy_ones() {
     let config = AppConfig {
@@ -74,6 +93,7 @@ async fn discovery_omits_failed_upstreams_but_keeps_healthy_ones() {
         server: ServerConfig {
             listen: "127.0.0.1:7331".parse().unwrap(),
         },
+        storage: test_storage_config(),
         stats: test_stats_config(),
         upstreams: BTreeMap::from([
             (
@@ -91,6 +111,7 @@ async fn discovery_omits_failed_upstreams_but_keeps_healthy_ones() {
         let upstream: BoxedUpstream = Arc::new(FakeUpstream {
             fail_initialize: namespace == "linear",
             fail_list: false,
+            auth_required: false,
             shutdown_calls: None,
         });
         upstream
@@ -110,6 +131,7 @@ async fn discovery_skips_disabled_upstreams() {
         server: ServerConfig {
             listen: "127.0.0.1:7331".parse().unwrap(),
         },
+        storage: test_storage_config(),
         stats: test_stats_config(),
         upstreams: BTreeMap::from([
             (
@@ -127,6 +149,7 @@ async fn discovery_skips_disabled_upstreams() {
         let upstream: BoxedUpstream = Arc::new(FakeUpstream {
             fail_initialize: false,
             fail_list: false,
+            auth_required: false,
             shutdown_calls: None,
         });
         let _ = namespace;
@@ -148,6 +171,7 @@ async fn router_shutdown_all_calls_each_upstream() {
         server: ServerConfig {
             listen: "127.0.0.1:7331".parse().unwrap(),
         },
+        storage: test_storage_config(),
         stats: test_stats_config(),
         upstreams: BTreeMap::from([(
             "github".to_string(),
@@ -160,6 +184,7 @@ async fn router_shutdown_all_calls_each_upstream() {
         Arc::new(FakeUpstream {
             fail_initialize: false,
             fail_list: false,
+            auth_required: false,
             shutdown_calls: Some(calls.clone()),
         })
     })
@@ -179,6 +204,7 @@ async fn discovery_shuts_down_initialized_upstream_when_list_tools_fails() {
         server: ServerConfig {
             listen: "127.0.0.1:7331".parse().unwrap(),
         },
+        storage: test_storage_config(),
         stats: test_stats_config(),
         upstreams: BTreeMap::from([(
             "github".to_string(),
@@ -191,6 +217,7 @@ async fn discovery_shuts_down_initialized_upstream_when_list_tools_fails() {
         Arc::new(FakeUpstream {
             fail_initialize: false,
             fail_list: true,
+            auth_required: false,
             shutdown_calls: Some(calls.clone()),
         })
     })
@@ -199,6 +226,36 @@ async fn discovery_shuts_down_initialized_upstream_when_list_tools_fails() {
     assert!(discovery.upstreams.is_empty());
     assert_eq!(discovery.unhealthy, vec!["github".to_string()]);
     assert_eq!(shutdown_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn discovery_separates_auth_required_upstreams_from_unhealthy() {
+    let config = AppConfig {
+        version: 1,
+        server: ServerConfig {
+            listen: "127.0.0.1:7331".parse().unwrap(),
+        },
+        storage: test_storage_config(),
+        stats: test_stats_config(),
+        upstreams: BTreeMap::from([(
+            "github".to_string(),
+            upstream_config("http://127.0.0.1:1/mcp", true),
+        )]),
+    };
+
+    let discovery = discover_with_factory(&config, |_, _| {
+        Arc::new(FakeUpstream {
+            fail_initialize: false,
+            fail_list: false,
+            auth_required: true,
+            shutdown_calls: None,
+        })
+    })
+    .await;
+
+    assert!(discovery.upstreams.is_empty());
+    assert!(discovery.unhealthy.is_empty());
+    assert_eq!(discovery.auth_required, vec!["github".to_string()]);
 }
 
 fn upstream_config(url: &str, enabled: bool) -> UpstreamConfig {

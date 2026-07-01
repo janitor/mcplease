@@ -24,6 +24,7 @@ upstreams: {}
 pub struct AppConfig {
     pub version: u32,
     pub server: ServerConfig,
+    pub storage: StorageConfig,
     pub stats: StatsConfig,
     pub upstreams: BTreeMap<String, UpstreamConfig>,
 }
@@ -31,6 +32,11 @@ pub struct AppConfig {
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub listen: SocketAddr,
+}
+
+#[derive(Debug, Clone)]
+pub struct StorageConfig {
+    pub path: PathBuf,
 }
 
 #[derive(Debug, Clone)]
@@ -74,23 +80,29 @@ struct RawAppConfig {
     version: u32,
     server: RawServerConfig,
     #[serde(default)]
+    storage: RawStorageConfig,
+    #[serde(default)]
     stats: RawStatsConfig,
     upstreams: BTreeMap<String, RawUpstreamConfig>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawStorageConfig {
+    path: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct RawStatsConfig {
     #[serde(default = "default_true")]
     enabled: bool,
-    #[serde(default = "default_stats_path")]
-    path: String,
+    path: Option<String>,
 }
 
 impl Default for RawStatsConfig {
     fn default() -> Self {
         Self {
             enabled: default_true(),
-            path: default_stats_path(),
+            path: None,
         }
     }
 }
@@ -127,6 +139,10 @@ fn default_true() -> bool {
 
 fn default_stats_path() -> String {
     "~/.config/mcplease/usage.db".to_string()
+}
+
+fn default_storage_path() -> String {
+    "~/.config/mcplease/mcplease.db".to_string()
 }
 
 fn default_home() -> String {
@@ -235,14 +251,26 @@ where
         upstreams.insert(namespace, upstream_config);
     }
 
+    let home = default_home();
+    let stats_path = raw.stats.path.clone().unwrap_or_else(default_stats_path);
+    let storage_path = raw
+        .storage
+        .path
+        .clone()
+        .or_else(|| raw.stats.path.clone())
+        .unwrap_or_else(default_storage_path);
+
     Ok(AppConfig {
         version: raw.version,
         server: ServerConfig {
             listen: raw.server.listen,
         },
+        storage: StorageConfig {
+            path: resolve_stats_path(&storage_path, &home),
+        },
         stats: StatsConfig {
             enabled: raw.stats.enabled,
-            path: resolve_stats_path(&raw.stats.path, &default_home()),
+            path: resolve_stats_path(&stats_path, &home),
         },
         upstreams,
     })

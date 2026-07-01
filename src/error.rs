@@ -40,6 +40,9 @@ pub enum McpleaseError {
     #[error("upstream {namespace} returned JSON-RPC error: {message}")]
     UpstreamJsonRpc { namespace: String, message: String },
 
+    #[error("upstream {namespace} requires OAuth login{metadata}")]
+    UpstreamAuthRequired { namespace: String, metadata: String },
+
     #[error("stdio error for upstream {namespace}: {message}")]
     UpstreamStdio { namespace: String, message: String },
 
@@ -57,4 +60,10 @@ pub enum McpleaseError {
 
     #[error("failed to query stats database: {message}")]
     StatsQuery { message: String },
+
+    #[error("failed to open database {path}: {message}")]
+    StorageOpen { path: PathBuf, message: String },
+
+    #[error("failed to query database: {message}")]
+    StorageQuery { message: String },
 }

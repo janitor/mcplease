@@ -1,7 +1,9 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, CONTENT_TYPE};
+use reqwest::header::{
+    HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, WWW_AUTHENTICATE,
+};
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 use tokio::time::{timeout, Duration};
@@ -12,6 +14,7 @@ use crate::{
     error::{McpleaseError, Result},
     logging::redact_url,
     mcp::{JsonRpcResponse, Tool, ToolsListResult, PROTOCOL_VERSION},
+    oauth::BearerTokenProvider,
     upstream::UpstreamTransport,
 };
 
@@ -23,10 +26,34 @@ pub struct HttpUpstream {
     headers: HeaderMap,
     client: reqwest::Client,
     session_id: Mutex<Option<HeaderValue>>,
+    bearer_token_provider: Option<Arc<dyn BearerTokenProvider>>,
 }
 
 impl HttpUpstream {
     pub fn new(namespace: impl Into<String>, url: Url, headers: BTreeMap<String, String>) -> Self {
+        Self::new_inner(namespace, url, headers, None)
+    }
+
+    pub fn new_with_bearer_token_provider(
+        namespace: impl Into<String>,
+        url: Url,
+        headers: BTreeMap<String, String>,
+        bearer_token_provider: impl BearerTokenProvider + 'static,
+    ) -> Self {
+        Self::new_inner(
+            namespace,
+            url,
+            headers,
+            Some(Arc::new(bearer_token_provider)),
+        )
+    }
+
+    fn new_inner(
+        namespace: impl Into<String>,
+        url: Url,
+        headers: BTreeMap<String, String>,
+        bearer_token_provider: Option<Arc<dyn BearerTokenProvider>>,
+    ) -> Self {
         let mut header_map = HeaderMap::new();
         for (name, value) in headers {
             if let (Ok(name), Ok(value)) = (
@@ -43,7 +70,24 @@ impl HttpUpstream {
             headers: header_map,
             client: reqwest::Client::new(),
             session_id: Mutex::new(None),
+            bearer_token_provider,
         }
+    }
+
+    fn request_headers(&self) -> Result<HeaderMap> {
+        let mut headers = self.headers.clone();
+        if let Some(provider) = &self.bearer_token_provider {
+            if let Some(token) = provider.bearer_token(&self.namespace, self.url.as_str())? {
+                let value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|error| {
+                    McpleaseError::InvalidConfig(format!(
+                        "invalid OAuth access token for {}: {error}",
+                        self.namespace
+                    ))
+                })?;
+                headers.insert(AUTHORIZATION, value);
+            }
+        }
+        Ok(headers)
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value> {
@@ -69,7 +113,7 @@ impl HttpUpstream {
         let mut request = self
             .client
             .post(self.url.clone())
-            .headers(self.headers.clone())
+            .headers(self.request_headers()?)
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json, text/event-stream")
             .header("MCP-Protocol-Version", PROTOCOL_VERSION)
@@ -105,6 +149,15 @@ impl HttpUpstream {
             content_type,
             "received upstream response"
         );
+
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            if let Some(metadata_url) = oauth_resource_metadata(response.headers()) {
+                return Err(McpleaseError::UpstreamAuthRequired {
+                    namespace: self.namespace.clone(),
+                    metadata: format!("; metadata: {metadata_url}"),
+                });
+            }
+        }
 
         let response =
             response
@@ -154,7 +207,7 @@ impl HttpUpstream {
         let mut request = self
             .client
             .post(self.url.clone())
-            .headers(self.headers.clone())
+            .headers(self.request_headers()?)
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json, text/event-stream")
             .header("MCP-Protocol-Version", PROTOCOL_VERSION)
@@ -177,6 +230,14 @@ impl HttpUpstream {
         }
 
         let status = response.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            if let Some(metadata_url) = oauth_resource_metadata(response.headers()) {
+                return Err(McpleaseError::UpstreamAuthRequired {
+                    namespace: self.namespace.clone(),
+                    metadata: format!("; metadata: {metadata_url}"),
+                });
+            }
+        }
         if status.is_success() || status == reqwest::StatusCode::ACCEPTED {
             return Ok(());
         }
@@ -287,7 +348,7 @@ impl UpstreamTransport for HttpUpstream {
         let request = self
             .client
             .delete(self.url.clone())
-            .headers(self.headers.clone())
+            .headers(self.request_headers()?)
             .header("Mcp-Session-Id", session_id)
             .header("MCP-Protocol-Version", PROTOCOL_VERSION);
 
@@ -321,4 +382,13 @@ impl UpstreamTransport for HttpUpstream {
             Ok(())
         }
     }
+}
+
+fn oauth_resource_metadata(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(WWW_AUTHENTICATE)?.to_str().ok()?;
+    let marker = "resource_metadata=\"";
+    let start = value.find(marker)? + marker.len();
+    let rest = &value[start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
 }

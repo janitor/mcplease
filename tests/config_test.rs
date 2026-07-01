@@ -202,10 +202,33 @@ upstreams: {}
         config.stats.path,
         resolve_stats_path("~/.config/mcplease/usage.db", &home)
     );
+    assert_eq!(
+        config.storage.path,
+        resolve_stats_path("~/.config/mcplease/mcplease.db", &home)
+    );
 }
 
 #[test]
-fn stats_config_can_be_disabled_with_custom_path() {
+fn storage_path_can_be_configured_independently_from_stats() {
+    let yaml = r#"
+version: 1
+server:
+  listen: 127.0.0.1:7331
+storage:
+  path: /tmp/mcplease.db
+stats:
+  enabled: false
+upstreams: {}
+"#;
+
+    let config = load_config_from_str(yaml, |_| None).unwrap();
+
+    assert!(!config.stats.enabled);
+    assert_eq!(config.storage.path, PathBuf::from("/tmp/mcplease.db"));
+}
+
+#[test]
+fn legacy_stats_path_is_used_as_storage_path_when_storage_path_is_absent() {
     let yaml = r#"
 version: 1
 server:
@@ -220,4 +243,5 @@ upstreams: {}
 
     assert!(!config.stats.enabled);
     assert_eq!(config.stats.path, PathBuf::from("/tmp/custom-usage.db"));
+    assert_eq!(config.storage.path, PathBuf::from("/tmp/custom-usage.db"));
 }

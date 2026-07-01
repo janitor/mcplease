@@ -83,7 +83,7 @@ async fn main() -> anyhow::Result<()> {
 fn run_stats(args: StatsArgs) -> anyhow::Result<()> {
     let config_path = resolve_from_process(args.config);
     let config = load_or_create_config(&config_path)?;
-    let connection = open_readonly(&config.stats.path)?;
+    let connection = open_readonly(&config.storage.path)?;
     let sections = usage_sections(&connection)?;
     print!("{}", render_usage_report(&sections));
     Ok(())
@@ -99,19 +99,20 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
         listen = %config.server.listen,
         upstream_count = config.upstreams.len(),
         stats_enabled = config.stats.enabled,
+        storage_path = %config.storage.path.display(),
         "config loaded"
     );
 
     let sessions = ClientSessions::new();
     let stats_recorder = if config.stats.enabled {
-        match StatsRecorder::open(&config.stats.path) {
+        match StatsRecorder::open(&config.storage.path) {
             Ok(recorder) => {
-                info!(path = %config.stats.path.display(), "usage stats enabled");
+                info!(path = %config.storage.path.display(), "usage stats enabled");
                 Some(recorder)
             }
             Err(error) => {
                 warn!(
-                    path = %config.stats.path.display(),
+                    path = %config.storage.path.display(),
                     error = %error,
                     "failed to open usage stats database"
                 );
@@ -128,6 +129,7 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
     debug!(
         healthy_upstreams = discovery.upstreams.len(),
         unhealthy_upstreams = discovery.unhealthy.len(),
+        auth_required_upstreams = discovery.auth_required.len(),
         "upstream discovery finished"
     );
     let router = ToolRouter::new(discovery.catalog, discovery.upstreams);

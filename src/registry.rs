@@ -5,7 +5,9 @@ use tracing::{debug, info, warn};
 use crate::{
     catalog::ToolCatalog,
     config::{AppConfig, UpstreamConfig},
+    error::McpleaseError,
     logging::redact_url,
+    oauth::DatabaseOAuthTokenProvider,
     upstream::{http::HttpUpstream, stdio::StdioUpstream, BoxedUpstream},
 };
 
@@ -13,14 +15,16 @@ pub struct Discovery {
     pub catalog: ToolCatalog,
     pub upstreams: BTreeMap<String, BoxedUpstream>,
     pub unhealthy: Vec<String>,
+    pub auth_required: Vec<String>,
 }
 
 pub async fn discover(config: &AppConfig) -> Discovery {
     discover_with_factory(config, |namespace, upstream| match upstream {
-        UpstreamConfig::Http(upstream) => Arc::new(HttpUpstream::new(
+        UpstreamConfig::Http(upstream) => Arc::new(HttpUpstream::new_with_bearer_token_provider(
             namespace.to_string(),
             upstream.url.clone(),
             upstream.headers.clone(),
+            DatabaseOAuthTokenProvider::new(config.storage.path.clone()),
         )),
         UpstreamConfig::Stdio(upstream) => Arc::new(StdioUpstream::new(
             namespace.to_string(),
@@ -39,6 +43,7 @@ where
     let mut catalog = ToolCatalog::default();
     let mut upstreams = BTreeMap::new();
     let mut unhealthy = Vec::new();
+    let mut auth_required = Vec::new();
 
     debug!(
         upstream_count = config.upstreams.len(),
@@ -78,6 +83,16 @@ where
 
         debug!(%namespace, "initializing upstream");
         if let Err(error) = upstream.initialize().await {
+            if is_auth_required(&error) {
+                warn!(
+                    %namespace,
+                    error = %error,
+                    login_command = %format!("mcplease auth login {namespace}"),
+                    "upstream requires OAuth login"
+                );
+                auth_required.push(namespace.clone());
+                continue;
+            }
             warn!(%namespace, error = %error, "upstream initialize failed");
             unhealthy.push(namespace.clone());
             continue;
@@ -99,6 +114,19 @@ where
                 upstreams.insert(namespace.clone(), upstream);
             }
             Err(error) => {
+                if is_auth_required(&error) {
+                    warn!(
+                        %namespace,
+                        error = %error,
+                        login_command = %format!("mcplease auth login {namespace}"),
+                        "upstream requires OAuth login"
+                    );
+                    if let Err(error) = upstream.shutdown().await {
+                        warn!(%namespace, error = %error, "upstream shutdown failed after discovery error");
+                    }
+                    auth_required.push(namespace.clone());
+                    continue;
+                }
                 warn!(%namespace, error = %error, "upstream tools/list failed");
                 if let Err(error) = upstream.shutdown().await {
                     warn!(%namespace, error = %error, "upstream shutdown failed after discovery error");
@@ -112,5 +140,10 @@ where
         catalog,
         upstreams,
         unhealthy,
+        auth_required,
     }
+}
+
+fn is_auth_required(error: &McpleaseError) -> bool {
+    matches!(error, McpleaseError::UpstreamAuthRequired { .. })
 }

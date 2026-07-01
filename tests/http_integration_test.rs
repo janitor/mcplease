@@ -5,18 +5,23 @@ use axum::{
     http::Request,
 };
 use mcplease::{
-    config::{AppConfig, HttpUpstreamConfig, ServerConfig, StatsConfig, UpstreamConfig},
+    config::{
+        AppConfig, HttpUpstreamConfig, ServerConfig, StatsConfig, StorageConfig, UpstreamConfig,
+    },
     config_path::resolve_stats_path,
+    oauth::{OAuthToken, OAuthTokenStore},
     registry::discover,
     router::ToolRouter,
     server::app,
     session::ClientSessions,
+    storage::open_database,
 };
 use serde_json::{json, Value};
+use tempfile::NamedTempFile;
 use tower::ServiceExt;
 use url::Url;
 use wiremock::{
-    matchers::{body_partial_json, method},
+    matchers::{body_partial_json, header, method},
     Mock, MockServer, ResponseTemplate,
 };
 
@@ -60,6 +65,12 @@ async fn mcplease_discovers_and_calls_fake_http_upstream() {
         server: ServerConfig {
             listen: "127.0.0.1:7331".parse().unwrap(),
         },
+        storage: StorageConfig {
+            path: resolve_stats_path(
+                "~/.config/mcplease/mcplease.db",
+                &std::env::var("HOME").unwrap_or_else(|_| ".".to_string()),
+            ),
+        },
         stats: StatsConfig {
             enabled: true,
             path: resolve_stats_path(
@@ -87,6 +98,91 @@ async fn mcplease_discovers_and_calls_fake_http_upstream() {
     let value: Value = serde_json::from_slice(&body).unwrap();
 
     assert_eq!(value["result"]["tools"][0]["name"], "github_search");
+}
+
+#[tokio::test]
+async fn discovery_sends_cached_oauth_token_from_storage() {
+    let upstream = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(header("authorization", "Bearer cached-access"))
+        .and(body_partial_json(json!({"method": "initialize"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "fake", "version": "0.1.0"}
+            }
+        })))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(header("authorization", "Bearer cached-access"))
+        .and(body_partial_json(json!({"method": "tools/list"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "tools": [{
+                    "name": "search",
+                    "description": "Search",
+                    "inputSchema": {"type": "object"}
+                }]
+            }
+        })))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+
+    let db = NamedTempFile::new().unwrap();
+    let resource_url = Url::parse(&upstream.uri()).unwrap();
+    let resource_uri = resource_url.as_str().to_string();
+    OAuthTokenStore::new(open_database(db.path()).unwrap())
+        .save(&OAuthToken {
+            namespace: "github".to_string(),
+            resource_uri: resource_uri.clone(),
+            authorization_server: "https://auth.example.com".to_string(),
+            access_token: "cached-access".to_string(),
+            refresh_token: None,
+            token_type: "Bearer".to_string(),
+            scope: None,
+            expires_at: None,
+        })
+        .unwrap();
+
+    let config = AppConfig {
+        version: 1,
+        server: ServerConfig {
+            listen: "127.0.0.1:7331".parse().unwrap(),
+        },
+        storage: StorageConfig {
+            path: db.path().to_path_buf(),
+        },
+        stats: StatsConfig {
+            enabled: true,
+            path: resolve_stats_path(
+                "~/.config/mcplease/usage.db",
+                &std::env::var("HOME").unwrap_or_else(|_| ".".to_string()),
+            ),
+        },
+        upstreams: BTreeMap::from([(
+            "github".to_string(),
+            UpstreamConfig::Http(HttpUpstreamConfig {
+                url: resource_url,
+                headers: BTreeMap::new(),
+                enabled: true,
+            }),
+        )]),
+    };
+
+    let discovery = discover(&config).await;
+
+    assert_eq!(discovery.catalog.list_tools()[0].name, "github_search");
+    assert!(discovery.auth_required.is_empty());
+    assert!(discovery.unhealthy.is_empty());
 }
 
 fn rpc(method: &str, params: Value) -> Request<Body> {

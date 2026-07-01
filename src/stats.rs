@@ -3,7 +3,10 @@ use std::{path::Path, sync::mpsc, thread, time::Duration};
 use rusqlite::{params, Connection};
 use tracing::warn;
 
-use crate::error::{McpleaseError, Result};
+use crate::{
+    error::{McpleaseError, Result},
+    storage,
+};
 
 const STATS_CHANNEL_CAPACITY: usize = 1024;
 
@@ -25,21 +28,8 @@ pub struct StatsRecorder {
 
 impl StatsRecorder {
     pub fn open(path: &Path) -> Result<Self> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|source| McpleaseError::StatsOpen {
-                path: path.to_path_buf(),
-                message: format!("failed to create parent directory: {source}"),
-            })?;
-        }
-
-        let connection = Connection::open(path).map_err(|source| McpleaseError::StatsOpen {
-            path: path.to_path_buf(),
-            message: source.to_string(),
-        })?;
-        migrate(&connection).map_err(|source| McpleaseError::StatsOpen {
-            path: path.to_path_buf(),
-            message: source.to_string(),
-        })?;
+        let connection = storage::open_database(path)?;
+        drop(connection);
 
         let (sender, receiver) = mpsc::sync_channel(STATS_CHANNEL_CAPACITY);
         let db_path = path.to_path_buf();
@@ -79,24 +69,6 @@ impl StatsRecorder {
             }
         }
     }
-}
-
-fn migrate(connection: &Connection) -> rusqlite::Result<()> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS tool_calls (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            called_at TEXT NOT NULL,
-            client_name TEXT NOT NULL,
-            tool_name TEXT NOT NULL,
-            namespace TEXT NOT NULL,
-            duration_ms INTEGER NOT NULL,
-            success INTEGER NOT NULL,
-            error_message TEXT
-        );
-        CREATE INDEX IF NOT EXISTS idx_tool_calls_called_at ON tool_calls(called_at);
-        CREATE INDEX IF NOT EXISTS idx_tool_calls_client_name ON tool_calls(client_name);
-        CREATE INDEX IF NOT EXISTS idx_tool_calls_tool_name ON tool_calls(tool_name);",
-    )
 }
 
 fn insert_event(connection: &Connection, event: &ToolCallEvent) -> rusqlite::Result<()> {

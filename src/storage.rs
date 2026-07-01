@@ -1,0 +1,56 @@
+use std::path::Path;
+
+use rusqlite::Connection;
+
+use crate::error::{McpleaseError, Result};
+
+pub fn open_database(path: &Path) -> Result<Connection> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|source| McpleaseError::StorageOpen {
+            path: path.to_path_buf(),
+            message: format!("failed to create parent directory: {source}"),
+        })?;
+    }
+
+    let connection = Connection::open(path).map_err(|source| McpleaseError::StorageOpen {
+        path: path.to_path_buf(),
+        message: source.to_string(),
+    })?;
+    migrate(&connection).map_err(|source| McpleaseError::StorageOpen {
+        path: path.to_path_buf(),
+        message: source.to_string(),
+    })?;
+    Ok(connection)
+}
+
+pub fn migrate(connection: &Connection) -> rusqlite::Result<()> {
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS tool_calls (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            called_at TEXT NOT NULL,
+            client_name TEXT NOT NULL,
+            tool_name TEXT NOT NULL,
+            namespace TEXT NOT NULL,
+            duration_ms INTEGER NOT NULL,
+            success INTEGER NOT NULL,
+            error_message TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_tool_calls_called_at ON tool_calls(called_at);
+        CREATE INDEX IF NOT EXISTS idx_tool_calls_client_name ON tool_calls(client_name);
+        CREATE INDEX IF NOT EXISTS idx_tool_calls_tool_name ON tool_calls(tool_name);
+
+        CREATE TABLE IF NOT EXISTS oauth_tokens (
+            namespace TEXT NOT NULL,
+            resource_uri TEXT NOT NULL,
+            authorization_server TEXT NOT NULL,
+            access_token TEXT NOT NULL,
+            refresh_token TEXT,
+            token_type TEXT NOT NULL,
+            scope TEXT,
+            expires_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(namespace, resource_uri)
+        );",
+    )
+}
