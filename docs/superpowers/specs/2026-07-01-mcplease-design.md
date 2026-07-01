@@ -80,10 +80,14 @@ upstreams:
   github:
     transport: http
     url: http://127.0.0.1:3101/mcp
+    headers:
+      Authorization: "Bearer ${GITHUB_MCP_TOKEN}"
 
   linear:
     transport: http
     url: http://127.0.0.1:3102/mcp
+    headers:
+      X-API-Key: "${LINEAR_MCP_API_KEY}"
 ```
 
 Rules:
@@ -91,7 +95,12 @@ Rules:
 - Each key under `upstreams` is the namespace for that downstream server.
 - Namespaces must match `^[a-z][a-z0-9_-]*$`.
 - In the MVP, `transport` must be `http`.
+- `headers` is optional and applies to every request sent to that upstream.
+- Header values may contain environment variable references using `${NAME}` syntax.
+- Missing environment variables in header values are configuration errors.
 - The config structure should leave room for future transport-specific fields.
+
+Sensitive tokens should not be written directly into the config when they can be provided through environment variables. Logs must not include resolved header values.
 
 ## Architecture
 
@@ -99,6 +108,7 @@ The code should be organized around clear boundaries:
 
 - `config_path`: resolves the config path from CLI args, environment, and XDG defaults.
 - `config`: parses and validates the YAML config.
+- `secrets`: resolves environment variable references in config values that may contain secrets.
 - `daemon` or `server`: owns the local MCP HTTP endpoint.
 - `upstream`: defines the upstream transport interface and implements HTTP upstream clients.
 - `registry`: creates and stores configured upstream clients.
@@ -124,10 +134,11 @@ Future stdio or SSE transports should be added by implementing the same upstream
 On startup, `mcplease`:
 
 1. Reads and validates the config.
-2. Creates an HTTP upstream client for each configured namespace.
-3. Calls MCP `tools/list` on each configured HTTP upstream.
-4. Publishes tools from healthy upstreams to connected clients.
-5. Omits tools from unhealthy upstreams.
+2. Resolves configured upstream headers, including environment variable references.
+3. Creates an HTTP upstream client for each configured namespace.
+4. Calls MCP `tools/list` on each configured HTTP upstream.
+5. Publishes tools from healthy upstreams to connected clients.
+6. Omits tools from unhealthy upstreams.
 
 Tools are exposed with namespaced names:
 
@@ -194,6 +205,7 @@ Logs should include:
 - listen address;
 - upstream namespace;
 - upstream URL;
+- configured header names, but never header values;
 - startup `tools/list` success or failure;
 - routed `tools/call` namespace and tool;
 - upstream errors with enough context for diagnosis.
@@ -212,6 +224,11 @@ Minimum tests:
   - valid config loads.
   - unknown transport is rejected.
   - invalid namespace is rejected.
+  - missing environment variable references in headers are rejected.
+- Header handling:
+  - configured headers are sent to upstream `tools/list`.
+  - configured headers are sent to upstream `tools/call`.
+  - resolved header values are not emitted in logs.
 - Namespacing:
   - `search` from `github` becomes `github.search`.
   - original tool name is retained for upstream calls.
