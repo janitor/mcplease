@@ -42,3 +42,21 @@ upstreams:
 ```bash
 cargo run -- --config ./config.yaml
 ```
+
+## Logs
+
+By default, `mcplease` logs at `info` level unless `RUST_LOG` is set.
+
+For debug logs:
+
+```bash
+cargo run -- --config ./config.yaml --log-level debug
+```
+
+`--log-level` accepts `trace`, `debug`, `info`, `warn`, or `error` and overrides `RUST_LOG` for `mcplease` logs.
+
+For structured JSON logs:
+
+```bash
+cargo run -- --config ./config.yaml --log-level debug --json-logs
+```

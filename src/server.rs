@@ -1,6 +1,7 @@
 use axum::{extract::State, routing::post, Json, Router};
 use serde_json::{json, Value};
 use tower_http::cors::CorsLayer;
+use tracing::{debug, warn};
 
 use crate::{
     mcp::{error, success, JsonRpcId, JsonRpcRequest, JsonRpcResponse, PROTOCOL_VERSION},
@@ -25,6 +26,7 @@ async fn handle_mcp(
     Json(request): Json<JsonRpcRequest>,
 ) -> Json<JsonRpcResponse> {
     let id = request.id.unwrap_or(JsonRpcId::Number(0));
+    debug!(method = %request.method, id = ?id, "received mcp request");
 
     match request.method.as_str() {
         "initialize" => Json(success(
@@ -55,14 +57,22 @@ async fn handle_mcp(
                 .unwrap_or_else(|| json!({}));
 
             let Some(name) = name else {
+                warn!("tools/call missing params.name");
                 return Json(error(id, -32602, "tools/call requires params.name"));
             };
 
+            debug!(tool = %name, "routing tools/call");
             match state.router.call(name, arguments).await {
                 Ok(result) => Json(success(id, result)),
-                Err(err) => Json(error(id, -32000, err.to_string())),
+                Err(err) => {
+                    warn!(tool = %name, error = %err, "tools/call failed");
+                    Json(error(id, -32000, err.to_string()))
+                }
             }
         }
-        other => Json(error(id, -32601, format!("method not found: {other}"))),
+        other => {
+            warn!(method = %other, "unknown mcp method");
+            Json(error(id, -32601, format!("method not found: {other}")))
+        }
     }
 }

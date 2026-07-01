@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, CONTENT_TYPE};
 use serde_json::{json, Value};
+use tracing::debug;
 use url::Url;
 
 use crate::{
@@ -39,6 +40,18 @@ impl HttpUpstream {
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value> {
+        let header_names: Vec<_> = self
+            .headers
+            .keys()
+            .map(|name| name.as_str().to_string())
+            .collect();
+        debug!(
+            namespace = %self.namespace,
+            method,
+            url = %self.url,
+            header_names = ?header_names,
+            "sending upstream request"
+        );
         let body = json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -59,12 +72,23 @@ impl HttpUpstream {
             .map_err(|source| McpleaseError::UpstreamHttp {
                 namespace: self.namespace.clone(),
                 source,
-            })?
-            .error_for_status()
-            .map_err(|source| McpleaseError::UpstreamHttp {
-                namespace: self.namespace.clone(),
-                source,
             })?;
+
+        let status = response.status();
+        debug!(
+            namespace = %self.namespace,
+            method,
+            %status,
+            "received upstream response"
+        );
+
+        let response =
+            response
+                .error_for_status()
+                .map_err(|source| McpleaseError::UpstreamHttp {
+                    namespace: self.namespace.clone(),
+                    source,
+                })?;
 
         let rpc: JsonRpcResponse =
             response

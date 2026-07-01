@@ -2,6 +2,7 @@ pub mod catalog;
 pub mod config;
 pub mod config_path;
 pub mod error;
+pub mod logging;
 pub mod mcp;
 pub mod registry;
 pub mod router;

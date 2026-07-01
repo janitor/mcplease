@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::{
     catalog::ToolCatalog,
@@ -33,15 +33,29 @@ where
     let mut upstreams = BTreeMap::new();
     let mut unhealthy = Vec::new();
 
+    debug!(
+        upstream_count = config.upstreams.len(),
+        "starting upstream discovery"
+    );
+
     for (namespace, upstream_config) in &config.upstreams {
+        let header_names: Vec<_> = upstream_config.headers.keys().cloned().collect();
+        debug!(
+            %namespace,
+            url = %upstream_config.url,
+            header_names = ?header_names,
+            "preparing upstream"
+        );
         let upstream = factory(namespace, upstream_config);
 
+        debug!(%namespace, "initializing upstream");
         if let Err(error) = upstream.initialize().await {
             warn!(%namespace, error = %error, "upstream initialize failed");
             unhealthy.push(namespace.clone());
             continue;
         }
 
+        debug!(%namespace, "listing upstream tools");
         match upstream.list_tools().await {
             Ok(tools) => {
                 let tool_count = tools.len();
