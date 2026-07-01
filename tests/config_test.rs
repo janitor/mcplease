@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use mcplease::config::{load_config_from_str, load_or_create_config, Transport};
+use mcplease::config::{load_config_from_str, load_or_create_config, UpstreamConfig};
 
 #[test]
 fn valid_config_loads_and_expands_header_env() {
@@ -23,8 +23,9 @@ upstreams:
 
     assert_eq!(config.version, 1);
     assert_eq!(config.server.listen.to_string(), "127.0.0.1:7331");
-    let github = config.upstreams.get("github").unwrap();
-    assert_eq!(github.transport, Transport::Http);
+    let UpstreamConfig::Http(github) = config.upstreams.get("github").unwrap() else {
+        panic!("expected http upstream");
+    };
     assert_eq!(github.url.as_str(), "http://127.0.0.1:3101/mcp");
     assert_eq!(
         github.headers.get("Authorization").unwrap(),
@@ -80,7 +81,7 @@ server:
   listen: 127.0.0.1:7331
 upstreams:
   github:
-    transport: stdio
+    transport: websocket
     url: http://127.0.0.1:3101/mcp
 "#;
 
@@ -89,6 +90,40 @@ upstreams:
         .to_string();
 
     assert!(err.contains("unknown variant"));
+}
+
+#[test]
+fn stdio_config_loads_and_expands_env() {
+    let yaml = r#"
+version: 1
+server:
+  listen: 127.0.0.1:7331
+upstreams:
+  context7:
+    transport: stdio
+    command: npx
+    args:
+      - -y
+      - "@upstash/context7-mcp"
+    env:
+      CONTEXT7_API_KEY: "${CONTEXT7_API_KEY}"
+"#;
+
+    let mut env = BTreeMap::new();
+    env.insert("CONTEXT7_API_KEY".to_string(), "secret-key".to_string());
+
+    let config = load_config_from_str(yaml, |name| env.get(name).cloned()).unwrap();
+    let UpstreamConfig::Stdio(context7) = config.upstreams.get("context7").unwrap() else {
+        panic!("expected stdio upstream");
+    };
+
+    assert_eq!(context7.command, "npx");
+    assert_eq!(
+        context7.args,
+        vec!["-y".to_string(), "@upstash/context7-mcp".to_string()]
+    );
+    assert_eq!(context7.env.get("CONTEXT7_API_KEY").unwrap(), "secret-key");
+    assert!(context7.enabled);
 }
 
 #[test]
@@ -106,7 +141,9 @@ upstreams:
 
     let config = load_config_from_str(yaml, |_| None).unwrap();
 
-    let github = config.upstreams.get("github").unwrap();
+    let UpstreamConfig::Http(github) = config.upstreams.get("github").unwrap() else {
+        panic!("expected http upstream");
+    };
     assert!(!github.enabled);
 }
 
@@ -124,7 +161,10 @@ upstreams:
 
     let config = load_config_from_str(yaml, |_| None).unwrap();
 
-    assert!(config.upstreams.get("github").unwrap().enabled);
+    let UpstreamConfig::Http(github) = config.upstreams.get("github").unwrap() else {
+        panic!("expected http upstream");
+    };
+    assert!(github.enabled);
 }
 
 #[test]

@@ -40,6 +40,9 @@ pub enum McpleaseError {
     #[error("upstream {namespace} returned JSON-RPC error: {message}")]
     UpstreamJsonRpc { namespace: String, message: String },
 
+    #[error("stdio error for upstream {namespace}: {message}")]
+    UpstreamStdio { namespace: String, message: String },
+
     #[error("unknown namespace: {0}")]
     UnknownNamespace(String),
 

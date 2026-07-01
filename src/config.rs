@@ -19,7 +19,7 @@ upstreams: {}
 pub struct AppConfig {
     pub version: u32,
     pub server: ServerConfig,
-    pub upstreams: BTreeMap<String, HttpUpstreamConfig>,
+    pub upstreams: BTreeMap<String, UpstreamConfig>,
 }
 
 #[derive(Debug, Clone)]
@@ -27,25 +27,41 @@ pub struct ServerConfig {
     pub listen: SocketAddr,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Transport {
-    Http,
+#[derive(Debug, Clone)]
+pub enum UpstreamConfig {
+    Http(HttpUpstreamConfig),
+    Stdio(StdioUpstreamConfig),
 }
 
 #[derive(Debug, Clone)]
 pub struct HttpUpstreamConfig {
-    pub transport: Transport,
     pub url: Url,
     pub headers: BTreeMap<String, String>,
     pub enabled: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct StdioUpstreamConfig {
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub enabled: bool,
+}
+
+impl UpstreamConfig {
+    pub fn enabled(&self) -> bool {
+        match self {
+            Self::Http(config) => config.enabled,
+            Self::Stdio(config) => config.enabled,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
 struct RawAppConfig {
     version: u32,
     server: RawServerConfig,
-    upstreams: BTreeMap<String, RawHttpUpstreamConfig>,
+    upstreams: BTreeMap<String, RawUpstreamConfig>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -54,13 +70,24 @@ struct RawServerConfig {
 }
 
 #[derive(Debug, Deserialize)]
-struct RawHttpUpstreamConfig {
-    transport: Transport,
-    url: Url,
-    #[serde(default)]
-    headers: BTreeMap<String, String>,
-    #[serde(default = "default_true")]
-    enabled: bool,
+#[serde(tag = "transport", rename_all = "lowercase")]
+enum RawUpstreamConfig {
+    Http {
+        url: Url,
+        #[serde(default)]
+        headers: BTreeMap<String, String>,
+        #[serde(default = "default_true")]
+        enabled: bool,
+    },
+    Stdio {
+        command: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        env: BTreeMap<String, String>,
+        #[serde(default = "default_true")]
+        enabled: bool,
+    },
 }
 
 fn default_true() -> bool {
@@ -127,22 +154,46 @@ where
             )));
         }
 
-        let mut headers = BTreeMap::new();
-        for (name, value) in upstream.headers {
-            let context = format!("upstreams.{namespace}.headers.{name}");
-            let expanded = expand_env_refs(&value, &context, env_lookup)?;
-            headers.insert(name, expanded);
-        }
-
-        upstreams.insert(
-            namespace,
-            HttpUpstreamConfig {
-                transport: upstream.transport,
-                url: upstream.url,
+        let upstream_config = match upstream {
+            RawUpstreamConfig::Http {
+                url,
                 headers,
-                enabled: upstream.enabled,
-            },
-        );
+                enabled,
+            } => {
+                let mut resolved_headers = BTreeMap::new();
+                for (name, value) in headers {
+                    let context = format!("upstreams.{namespace}.headers.{name}");
+                    let expanded = expand_env_refs(&value, &context, env_lookup)?;
+                    resolved_headers.insert(name, expanded);
+                }
+                UpstreamConfig::Http(HttpUpstreamConfig {
+                    url,
+                    headers: resolved_headers,
+                    enabled,
+                })
+            }
+            RawUpstreamConfig::Stdio {
+                command,
+                args,
+                env,
+                enabled,
+            } => {
+                let mut resolved_env = BTreeMap::new();
+                for (name, value) in env {
+                    let context = format!("upstreams.{namespace}.env.{name}");
+                    let expanded = expand_env_refs(&value, &context, env_lookup)?;
+                    resolved_env.insert(name, expanded);
+                }
+                UpstreamConfig::Stdio(StdioUpstreamConfig {
+                    command,
+                    args,
+                    env: resolved_env,
+                    enabled,
+                })
+            }
+        };
+
+        upstreams.insert(namespace, upstream_config);
     }
 
     Ok(AppConfig {

@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
 use mcplease::{
-    config::{AppConfig, HttpUpstreamConfig, ServerConfig, Transport},
+    config::{AppConfig, HttpUpstreamConfig, ServerConfig, UpstreamConfig},
     error::{McpleaseError, Result},
     mcp::Tool,
     registry::discover_with_factory,
@@ -110,11 +110,10 @@ async fn discovery_skips_disabled_upstreams() {
     assert!(discovery.unhealthy.is_empty());
 }
 
-fn upstream_config(url: &str, enabled: bool) -> HttpUpstreamConfig {
-    HttpUpstreamConfig {
-        transport: Transport::Http,
+fn upstream_config(url: &str, enabled: bool) -> UpstreamConfig {
+    UpstreamConfig::Http(HttpUpstreamConfig {
         url: Url::parse(url).unwrap(),
         headers: BTreeMap::new(),
         enabled,
-    }
+    })
 }

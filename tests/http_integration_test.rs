@@ -5,7 +5,7 @@ use axum::{
     http::Request,
 };
 use mcplease::{
-    config::{AppConfig, HttpUpstreamConfig, ServerConfig, Transport},
+    config::{AppConfig, HttpUpstreamConfig, ServerConfig, UpstreamConfig},
     registry::discover,
     router::ToolRouter,
     server::app,
@@ -60,12 +60,11 @@ async fn mcplease_discovers_and_calls_fake_http_upstream() {
         },
         upstreams: BTreeMap::from([(
             "github".to_string(),
-            HttpUpstreamConfig {
-                transport: Transport::Http,
+            UpstreamConfig::Http(HttpUpstreamConfig {
                 url: Url::parse(&upstream.uri()).unwrap(),
                 headers: BTreeMap::new(),
                 enabled: true,
-            },
+            }),
         )]),
     };
 

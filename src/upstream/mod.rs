@@ -6,6 +6,7 @@ use serde_json::Value;
 use crate::{error::Result, mcp::Tool};
 
 pub mod http;
+pub mod stdio;
 
 pub type BoxedUpstream = Arc<dyn UpstreamTransport>;
 

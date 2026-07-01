@@ -1,0 +1,276 @@
+use std::{collections::BTreeMap, process::Stdio};
+
+use async_trait::async_trait;
+use serde_json::{json, Value};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, ChildStdout, Command},
+    sync::Mutex,
+};
+use tracing::debug;
+
+use crate::{
+    error::{McpleaseError, Result},
+    mcp::{JsonRpcId, JsonRpcResponse, Tool, ToolsListResult, PROTOCOL_VERSION},
+    upstream::UpstreamTransport,
+};
+
+pub struct StdioUpstream {
+    namespace: String,
+    command: String,
+    args: Vec<String>,
+    env: BTreeMap<String, String>,
+    session: Mutex<Option<StdioSession>>,
+}
+
+struct StdioSession {
+    _child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: u64,
+}
+
+impl StdioUpstream {
+    pub fn new(
+        namespace: impl Into<String>,
+        command: String,
+        args: Vec<String>,
+        env: BTreeMap<String, String>,
+    ) -> Self {
+        Self {
+            namespace: namespace.into(),
+            command,
+            args,
+            env,
+            session: Mutex::new(None),
+        }
+    }
+
+    fn ensure_session<'a>(
+        &'a self,
+        session: &'a mut Option<StdioSession>,
+    ) -> Result<&'a mut StdioSession> {
+        if session.is_none() {
+            debug!(
+                namespace = %self.namespace,
+                command = %self.command,
+                "spawning stdio upstream"
+            );
+
+            let mut command = Command::new(&self.command);
+            command
+                .args(&self.args)
+                .envs(&self.env)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+
+            let mut child = command
+                .spawn()
+                .map_err(|source| McpleaseError::UpstreamStdio {
+                    namespace: self.namespace.clone(),
+                    message: format!("failed to spawn process: {source}"),
+                })?;
+
+            let stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| McpleaseError::UpstreamStdio {
+                    namespace: self.namespace.clone(),
+                    message: "child process has no stdin".to_string(),
+                })?;
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| McpleaseError::UpstreamStdio {
+                    namespace: self.namespace.clone(),
+                    message: "child process has no stdout".to_string(),
+                })?;
+
+            *session = Some(StdioSession {
+                _child: child,
+                stdin,
+                stdout: BufReader::new(stdout),
+                next_id: 1,
+            });
+        }
+
+        session
+            .as_mut()
+            .ok_or_else(|| McpleaseError::UpstreamStdio {
+                namespace: self.namespace.clone(),
+                message: "stdio session is not started".to_string(),
+            })
+    }
+
+    async fn request(&self, method: &str, params: Value) -> Result<Value> {
+        let mut guard = self.session.lock().await;
+        let namespace = self.namespace.clone();
+        let session = self.ensure_session(&mut guard)?;
+        let request_id = session.next_id;
+        session.next_id += 1;
+
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": method,
+            "params": params,
+        });
+        write_json_line(&namespace, &mut session.stdin, &body).await?;
+        let rpc = read_response(&namespace, &mut session.stdout, request_id).await?;
+
+        if let Some(error) = rpc.error {
+            return Err(McpleaseError::UpstreamJsonRpc {
+                namespace,
+                message: error.message,
+            });
+        }
+
+        Ok(rpc.result.unwrap_or(Value::Null))
+    }
+
+    async fn notify(&self, method: &str, params: Value) -> Result<()> {
+        let mut guard = self.session.lock().await;
+        let namespace = self.namespace.clone();
+        let session = self.ensure_session(&mut guard)?;
+        let body = json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params,
+        });
+        write_json_line(&namespace, &mut session.stdin, &body).await
+    }
+}
+
+async fn write_json_line(namespace: &str, stdin: &mut ChildStdin, value: &Value) -> Result<()> {
+    stdin
+        .write_all(value.to_string().as_bytes())
+        .await
+        .map_err(|source| McpleaseError::UpstreamStdio {
+            namespace: namespace.to_string(),
+            message: format!("failed to write to stdin: {source}"),
+        })?;
+    stdin
+        .write_all(b"\n")
+        .await
+        .map_err(|source| McpleaseError::UpstreamStdio {
+            namespace: namespace.to_string(),
+            message: format!("failed to write newline: {source}"),
+        })?;
+    stdin
+        .flush()
+        .await
+        .map_err(|source| McpleaseError::UpstreamStdio {
+            namespace: namespace.to_string(),
+            message: format!("failed to flush stdin: {source}"),
+        })
+}
+
+async fn read_response(
+    namespace: &str,
+    stdout: &mut BufReader<ChildStdout>,
+    expected_id: u64,
+) -> Result<JsonRpcResponse> {
+    let mut line = String::new();
+
+    loop {
+        line.clear();
+        let bytes =
+            stdout
+                .read_line(&mut line)
+                .await
+                .map_err(|source| McpleaseError::UpstreamStdio {
+                    namespace: namespace.to_string(),
+                    message: format!("failed to read stdout: {source}"),
+                })?;
+
+        if bytes == 0 {
+            return Err(McpleaseError::UpstreamStdio {
+                namespace: namespace.to_string(),
+                message: "stdio process closed stdout".to_string(),
+            });
+        }
+
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        let value: Value =
+            serde_json::from_str(trimmed).map_err(|error| McpleaseError::UpstreamStdio {
+                namespace: namespace.to_string(),
+                message: format!("invalid JSON from stdout: {error}"),
+            })?;
+
+        if value.get("id").is_none() {
+            debug!(namespace, message = %trimmed, "ignoring stdio notification");
+            continue;
+        }
+
+        let rpc: JsonRpcResponse =
+            serde_json::from_value(value).map_err(|error| McpleaseError::UpstreamStdio {
+                namespace: namespace.to_string(),
+                message: format!("invalid JSON-RPC response: {error}"),
+            })?;
+
+        if id_matches(&rpc.id, expected_id) {
+            return Ok(rpc);
+        }
+
+        debug!(
+            namespace,
+            expected_id,
+            actual_id = ?rpc.id,
+            "ignoring stdio response with unexpected id"
+        );
+    }
+}
+
+fn id_matches(id: &JsonRpcId, expected: u64) -> bool {
+    match id {
+        JsonRpcId::Number(value) => *value == expected as i64,
+        JsonRpcId::String(value) => value == &expected.to_string(),
+    }
+}
+
+#[async_trait]
+impl UpstreamTransport for StdioUpstream {
+    async fn initialize(&self) -> Result<()> {
+        self.request(
+            "initialize",
+            json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {
+                    "name": "mcplease",
+                    "version": env!("CARGO_PKG_VERSION")
+                }
+            }),
+        )
+        .await?;
+        self.notify("notifications/initialized", json!({})).await
+    }
+
+    async fn list_tools(&self) -> Result<Vec<Tool>> {
+        let value = self.request("tools/list", json!({})).await?;
+        let result: ToolsListResult = serde_json::from_value(value).map_err(|error| {
+            McpleaseError::InvalidConfig(format!(
+                "invalid tools/list response from {}: {error}",
+                self.namespace
+            ))
+        })?;
+        Ok(result.tools)
+    }
+
+    async fn call_tool(&self, original_name: &str, arguments: Value) -> Result<Value> {
+        self.request(
+            "tools/call",
+            json!({
+                "name": original_name,
+                "arguments": arguments
+            }),
+        )
+        .await
+    }
+}
