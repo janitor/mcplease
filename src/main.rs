@@ -4,10 +4,10 @@ use axum::serve;
 use clap::Parser;
 use mcplease::{
     config::load_or_create_config, config_path::resolve_from_process, registry::discover,
-    router::ToolRouter, server::app,
+    router::ToolRouter, server::app, session::ClientSessions, stats::StatsRecorder,
 };
 use tokio::net::TcpListener;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 #[derive(Debug, Parser)]
 #[command(name = "mcplease", version, about = "Local MCP aggregator daemon")]
@@ -54,8 +54,31 @@ async fn main() -> anyhow::Result<()> {
     debug!(
         listen = %config.server.listen,
         upstream_count = config.upstreams.len(),
+        stats_enabled = config.stats.enabled,
         "config loaded"
     );
+
+    let sessions = ClientSessions::new();
+    let stats_recorder = if config.stats.enabled {
+        match StatsRecorder::open(&config.stats.path) {
+            Ok(recorder) => {
+                info!(path = %config.stats.path.display(), "usage stats enabled");
+                Some(recorder)
+            }
+            Err(error) => {
+                warn!(
+                    path = %config.stats.path.display(),
+                    error = %error,
+                    "failed to open usage stats database"
+                );
+                None
+            }
+        }
+    } else {
+        debug!("usage stats disabled");
+        None
+    };
+    let stats_sender = stats_recorder.as_ref().map(StatsRecorder::sender);
 
     let discovery = discover(&config).await;
     debug!(
@@ -68,12 +91,15 @@ async fn main() -> anyhow::Result<()> {
     let listener = TcpListener::bind(config.server.listen).await?;
     info!(listen = %config.server.listen, "mcplease listening");
 
-    serve(listener, app(router))
+    serve(listener, app(router, sessions, stats_sender))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
 
     info!("shutting down upstreams");
     shutdown_router.shutdown_all().await;
+    if let Some(recorder) = stats_recorder {
+        recorder.shutdown();
+    }
     info!("mcplease stopped");
     Ok(())
 }

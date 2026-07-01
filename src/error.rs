@@ -51,4 +51,7 @@ pub enum McpleaseError {
 
     #[error("invalid tool name {0}; expected <namespace>.<tool>")]
     InvalidToolName(String),
+
+    #[error("failed to open stats database {path}: {message}")]
+    StatsOpen { path: PathBuf, message: String },
 }

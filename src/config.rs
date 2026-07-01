@@ -1,10 +1,11 @@
-use std::{collections::BTreeMap, net::SocketAddr, path::Path};
+use std::{collections::BTreeMap, net::SocketAddr, path::{Path, PathBuf}};
 
 use regex::Regex;
 use serde::Deserialize;
 use url::Url;
 
 use crate::{
+    config_path::resolve_stats_path,
     error::{McpleaseError, Result},
     secrets::expand_env_refs,
 };
@@ -19,12 +20,19 @@ upstreams: {}
 pub struct AppConfig {
     pub version: u32,
     pub server: ServerConfig,
+    pub stats: StatsConfig,
     pub upstreams: BTreeMap<String, UpstreamConfig>,
 }
 
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub listen: SocketAddr,
+}
+
+#[derive(Debug, Clone)]
+pub struct StatsConfig {
+    pub enabled: bool,
+    pub path: PathBuf,
 }
 
 #[derive(Debug, Clone)]
@@ -61,7 +69,26 @@ impl UpstreamConfig {
 struct RawAppConfig {
     version: u32,
     server: RawServerConfig,
+    #[serde(default)]
+    stats: RawStatsConfig,
     upstreams: BTreeMap<String, RawUpstreamConfig>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawStatsConfig {
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default = "default_stats_path")]
+    path: String,
+}
+
+impl Default for RawStatsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_true(),
+            path: default_stats_path(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -92,6 +119,14 @@ enum RawUpstreamConfig {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_stats_path() -> String {
+    "~/.config/mcplease/usage.db".to_string()
+}
+
+fn default_home() -> String {
+    std::env::var("HOME").unwrap_or_else(|_| ".".to_string())
 }
 
 pub fn load_config(path: &Path) -> Result<AppConfig> {
@@ -200,6 +235,10 @@ where
         version: raw.version,
         server: ServerConfig {
             listen: raw.server.listen,
+        },
+        stats: StatsConfig {
+            enabled: raw.stats.enabled,
+            path: resolve_stats_path(&raw.stats.path, &default_home()),
         },
         upstreams,
     })

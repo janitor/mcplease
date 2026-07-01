@@ -1,34 +1,52 @@
+use std::{sync::mpsc, time::Instant};
+
 use axum::{
     extract::State,
-    http::StatusCode,
+    http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::post,
     Json, Router,
 };
 use serde_json::{json, Value};
+use time::OffsetDateTime;
 use tower_http::cors::CorsLayer;
 use tracing::{debug, warn};
 
 use crate::{
     mcp::{error, success, JsonRpcRequest, JsonRpcResponse, PROTOCOL_VERSION},
     router::ToolRouter,
+    session::ClientSessions,
+    stats::{format_called_at, ToolCallEvent},
 };
+
+const UNKNOWN_CLIENT: &str = "unknown";
 
 #[derive(Clone)]
 struct AppState {
     router: ToolRouter,
+    sessions: ClientSessions,
+    stats: Option<mpsc::SyncSender<ToolCallEvent>>,
 }
 
-pub fn app(router: ToolRouter) -> Router {
+pub fn app(
+    router: ToolRouter,
+    sessions: ClientSessions,
+    stats: Option<mpsc::SyncSender<ToolCallEvent>>,
+) -> Router {
     Router::new()
         .route("/", post(handle_mcp))
         .route("/mcp", post(handle_mcp))
-        .with_state(AppState { router })
+        .with_state(AppState {
+            router,
+            sessions,
+            stats,
+        })
         .layer(CorsLayer::permissive())
 }
 
 async fn handle_mcp(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(request): Json<JsonRpcRequest>,
 ) -> Response {
     if request.id.is_none() {
@@ -39,19 +57,30 @@ async fn handle_mcp(
     debug!(method = %request.method, id = ?id, "received mcp request");
 
     match request.method.as_str() {
-        "initialize" => json_response(success(
-            id,
-            json!({
-                "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": {
-                    "tools": {}
-                },
-                "serverInfo": {
-                    "name": "mcplease",
-                    "version": env!("CARGO_PKG_VERSION")
-                }
-            }),
-        )),
+        "initialize" => {
+            let client_name = client_name_from_initialize(&request.params);
+            let session_id = state.sessions.register(client_name.to_string());
+            debug!(client_name, %session_id, "registered mcp client session");
+            let mut response = json_response(success(
+                id,
+                json!({
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "capabilities": {
+                        "tools": {}
+                    },
+                    "serverInfo": {
+                        "name": "mcplease",
+                        "version": env!("CARGO_PKG_VERSION")
+                    }
+                }),
+            ));
+            if let Ok(header_value) = HeaderValue::from_str(&session_id) {
+                response
+                    .headers_mut()
+                    .insert("mcp-session-id", header_value);
+            }
+            response
+        }
         "tools/list" => json_response(success(
             id,
             json!({
@@ -71,11 +100,34 @@ async fn handle_mcp(
                 return json_response(error(id, -32602, "tools/call requires params.name"));
             };
 
-            debug!(tool = %name, "routing tools/call");
+            let client_name = resolve_client_name(&headers, &state.sessions);
+            let namespace = tool_namespace(name);
+            debug!(tool = %name, client = %client_name, "routing tools/call");
+            let started = Instant::now();
             match state.router.call(name, arguments).await {
-                Ok(result) => json_response(success(id, result)),
+                Ok(result) => {
+                    record_tool_call(
+                        &state.stats,
+                        &client_name,
+                        name,
+                        &namespace,
+                        started.elapsed(),
+                        true,
+                        None,
+                    );
+                    json_response(success(id, result))
+                }
                 Err(err) => {
                     warn!(tool = %name, error = %err, "tools/call failed");
+                    record_tool_call(
+                        &state.stats,
+                        &client_name,
+                        name,
+                        &namespace,
+                        started.elapsed(),
+                        false,
+                        Some(err.to_string()),
+                    );
                     json_response(error(id, -32000, err.to_string()))
                 }
             }
@@ -99,4 +151,55 @@ fn handle_notification(method: &str) -> Response {
 
 fn json_response(response: JsonRpcResponse) -> Response {
     Json(response).into_response()
+}
+
+fn client_name_from_initialize(params: &Value) -> &str {
+    params
+        .get("clientInfo")
+        .and_then(|value| value.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or(UNKNOWN_CLIENT)
+}
+
+fn resolve_client_name(headers: &HeaderMap, sessions: &ClientSessions) -> String {
+    headers
+        .get("mcp-session-id")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|session_id| sessions.client_name(session_id))
+        .unwrap_or_else(|| UNKNOWN_CLIENT.to_string())
+}
+
+fn tool_namespace(tool_name: &str) -> String {
+    tool_name
+        .split_once('_')
+        .map(|(namespace, _)| namespace.to_string())
+        .unwrap_or_else(|| UNKNOWN_CLIENT.to_string())
+}
+
+fn record_tool_call(
+    stats: &Option<mpsc::SyncSender<ToolCallEvent>>,
+    client_name: &str,
+    tool_name: &str,
+    namespace: &str,
+    duration: std::time::Duration,
+    success: bool,
+    error_message: Option<String>,
+) {
+    let Some(sender) = stats else {
+        return;
+    };
+
+    let event = ToolCallEvent {
+        called_at: format_called_at(OffsetDateTime::now_utc()),
+        client_name: client_name.to_string(),
+        tool_name: tool_name.to_string(),
+        namespace: namespace.to_string(),
+        duration,
+        success,
+        error_message,
+    };
+
+    if let Err(error) = sender.try_send(event) {
+        warn!(%error, "dropping tool call stats event");
+    }
 }

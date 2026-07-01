@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use mcplease::config_path::resolve_config_path;
+use mcplease::config_path::{resolve_config_path, resolve_stats_path};
 
 #[test]
 fn explicit_config_has_highest_priority() {
@@ -36,4 +36,10 @@ fn home_dot_config_is_fallback() {
         path,
         PathBuf::from("/home/alice/.config/mcplease/config.yaml")
     );
+}
+
+#[test]
+fn stats_path_expands_tilde() {
+    let path = resolve_stats_path("~/.config/mcplease/usage.db", "/Users/test");
+    assert_eq!(path, PathBuf::from("/Users/test/.config/mcplease/usage.db"));
 }

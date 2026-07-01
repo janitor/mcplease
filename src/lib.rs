@@ -8,4 +8,6 @@ pub mod registry;
 pub mod router;
 pub mod secrets;
 pub mod server;
+pub mod session;
+pub mod stats;
 pub mod upstream;

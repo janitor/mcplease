@@ -1,6 +1,7 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use mcplease::config::{load_config_from_str, load_or_create_config, UpstreamConfig};
+use mcplease::config_path::resolve_stats_path;
 
 #[test]
 fn valid_config_loads_and_expands_header_env() {
@@ -176,9 +177,47 @@ fn missing_config_file_is_created_with_empty_defaults() {
 
     assert_eq!(config.version, 1);
     assert_eq!(config.server.listen.to_string(), "127.0.0.1:7331");
+    assert!(config.stats.enabled);
     assert!(config.upstreams.is_empty());
 
     let contents = std::fs::read_to_string(path).unwrap();
     assert!(contents.contains("version: 1"));
     assert!(contents.contains("upstreams: {}"));
+}
+
+#[test]
+fn stats_config_defaults_to_enabled_with_default_path() {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    let yaml = r#"
+version: 1
+server:
+  listen: 127.0.0.1:7331
+upstreams: {}
+"#;
+
+    let config = load_config_from_str(yaml, |_| None).unwrap();
+
+    assert!(config.stats.enabled);
+    assert_eq!(
+        config.stats.path,
+        resolve_stats_path("~/.config/mcplease/usage.db", &home)
+    );
+}
+
+#[test]
+fn stats_config_can_be_disabled_with_custom_path() {
+    let yaml = r#"
+version: 1
+server:
+  listen: 127.0.0.1:7331
+stats:
+  enabled: false
+  path: /tmp/custom-usage.db
+upstreams: {}
+"#;
+
+    let config = load_config_from_str(yaml, |_| None).unwrap();
+
+    assert!(!config.stats.enabled);
+    assert_eq!(config.stats.path, PathBuf::from("/tmp/custom-usage.db"));
 }

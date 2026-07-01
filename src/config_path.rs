@@ -24,6 +24,16 @@ pub fn resolve_config_path(
         .join("config.yaml")
 }
 
+pub fn resolve_stats_path(raw: &str, home: &str) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/") {
+        return PathBuf::from(home).join(rest);
+    }
+    if raw == "~" {
+        return PathBuf::from(home);
+    }
+    PathBuf::from(raw)
+}
+
 pub fn resolve_from_process(explicit: Option<PathBuf>) -> PathBuf {
     let env_config = std::env::var("MCPLEASE_CONFIG").ok();
     let xdg_config_home = std::env::var("XDG_CONFIG_HOME").ok();

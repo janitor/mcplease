@@ -8,7 +8,8 @@ use std::{
 
 use async_trait::async_trait;
 use mcplease::{
-    config::{AppConfig, HttpUpstreamConfig, ServerConfig, UpstreamConfig},
+    config::{AppConfig, HttpUpstreamConfig, ServerConfig, StatsConfig, UpstreamConfig},
+    config_path::resolve_stats_path,
     error::{McpleaseError, Result},
     mcp::Tool,
     registry::discover_with_factory,
@@ -56,6 +57,16 @@ impl UpstreamTransport for FakeUpstream {
     }
 }
 
+fn test_stats_config() -> StatsConfig {
+    StatsConfig {
+        enabled: true,
+        path: resolve_stats_path(
+            "~/.config/mcplease/usage.db",
+            &std::env::var("HOME").unwrap_or_else(|_| ".".to_string()),
+        ),
+    }
+}
+
 #[tokio::test]
 async fn discovery_omits_failed_upstreams_but_keeps_healthy_ones() {
     let config = AppConfig {
@@ -63,6 +74,7 @@ async fn discovery_omits_failed_upstreams_but_keeps_healthy_ones() {
         server: ServerConfig {
             listen: "127.0.0.1:7331".parse().unwrap(),
         },
+        stats: test_stats_config(),
         upstreams: BTreeMap::from([
             (
                 "github".to_string(),
@@ -98,6 +110,7 @@ async fn discovery_skips_disabled_upstreams() {
         server: ServerConfig {
             listen: "127.0.0.1:7331".parse().unwrap(),
         },
+        stats: test_stats_config(),
         upstreams: BTreeMap::from([
             (
                 "github".to_string(),
@@ -135,6 +148,7 @@ async fn router_shutdown_all_calls_each_upstream() {
         server: ServerConfig {
             listen: "127.0.0.1:7331".parse().unwrap(),
         },
+        stats: test_stats_config(),
         upstreams: BTreeMap::from([(
             "github".to_string(),
             upstream_config("http://127.0.0.1:1/mcp", true),

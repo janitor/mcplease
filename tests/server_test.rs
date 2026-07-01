@@ -1,11 +1,22 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
+use async_trait::async_trait;
 use axum::{
     body::{to_bytes, Body},
     http::{header, Method, Request, StatusCode},
 };
-use mcplease::{catalog::ToolCatalog, mcp::Tool, router::ToolRouter, server::app};
+use mcplease::{
+    catalog::ToolCatalog,
+    error::Result,
+    mcp::Tool,
+    router::ToolRouter,
+    server::app,
+    session::ClientSessions,
+    stats::StatsRecorder,
+    upstream::{BoxedUpstream, UpstreamTransport},
+};
 use serde_json::{json, Value};
+use tempfile::NamedTempFile;
 use tower::ServiceExt;
 
 fn tool(name: &str) -> Tool {
@@ -16,15 +27,144 @@ fn tool(name: &str) -> Tool {
     }
 }
 
+#[derive(Default)]
+struct FakeUpstream;
+
+#[async_trait]
+impl UpstreamTransport for FakeUpstream {
+    async fn initialize(&self) -> Result<()> {
+        Ok(())
+    }
+
+    async fn list_tools(&self) -> Result<Vec<Tool>> {
+        Ok(vec![tool("search")])
+    }
+
+    async fn call_tool(&self, _original_name: &str, _arguments: Value) -> Result<Value> {
+        Ok(json!({"content": [{"type": "text", "text": "ok"}]}))
+    }
+}
+
+fn test_app(router: ToolRouter) -> axum::Router {
+    app(router, ClientSessions::new(), None)
+}
+
 #[tokio::test]
 async fn server_returns_initialize_result() {
     let router = ToolRouter::new(ToolCatalog::default(), BTreeMap::new());
-    let response = app(router)
+    let response = test_app(router)
         .oneshot(rpc("initialize", json!({"protocolVersion": "2025-06-18"})))
         .await
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn initialize_returns_session_id_header() {
+    let router = ToolRouter::new(ToolCatalog::default(), BTreeMap::new());
+    let sessions = ClientSessions::new();
+    let response = app(router, sessions.clone(), None)
+        .oneshot(rpc(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "cursor", "version": "1.0"}
+            }),
+        ))
+        .await
+        .unwrap();
+
+    let session_id = response
+        .headers()
+        .get("mcp-session-id")
+        .expect("session header")
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        sessions.client_name(&session_id),
+        Some("cursor".to_string())
+    );
+}
+
+#[tokio::test]
+async fn tools_call_records_stats_row() {
+    let fake: BoxedUpstream = Arc::new(FakeUpstream::default());
+    let mut upstreams = BTreeMap::new();
+    upstreams.insert("github".to_string(), fake);
+
+    let mut catalog = ToolCatalog::default();
+    catalog
+        .add_upstream_tools("github", vec![tool("search")])
+        .unwrap();
+    let router = ToolRouter::new(catalog, upstreams);
+
+    let file = NamedTempFile::new().unwrap();
+    let recorder = StatsRecorder::open(file.path()).unwrap();
+    let stats = recorder.sender();
+    let sessions = ClientSessions::new();
+
+    let init_response = app(router.clone(), sessions.clone(), Some(stats.clone()))
+        .oneshot(rpc(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "cursor", "version": "1.0"}
+            }),
+        ))
+        .await
+        .unwrap();
+    let session_id = init_response
+        .headers()
+        .get("mcp-session-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    let call_response = app(router, sessions, Some(stats))
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("content-type", "application/json")
+                .header("mcp-session-id", session_id)
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "github_search",
+                            "arguments": {}
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(call_response.status(), StatusCode::OK);
+    recorder.shutdown();
+
+    let conn = rusqlite::Connection::open(file.path()).unwrap();
+    let (client, tool_name, namespace, success): (String, String, String, i64) = conn
+        .query_row(
+            "SELECT client_name, tool_name, namespace, success FROM tool_calls",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+
+    assert_eq!(client, "cursor");
+    assert_eq!(tool_name, "github_search");
+    assert_eq!(namespace, "github");
+    assert_eq!(success, 1);
 }
 
 #[tokio::test]
@@ -35,7 +175,7 @@ async fn server_lists_namespaced_tools() {
         .unwrap();
     let router = ToolRouter::new(catalog, BTreeMap::new());
 
-    let response = app(router)
+    let response = test_app(router)
         .oneshot(rpc("tools/list", json!({})))
         .await
         .unwrap();
@@ -49,7 +189,7 @@ async fn server_lists_namespaced_tools() {
 async fn server_answers_cors_preflight_for_root_endpoint() {
     let router = ToolRouter::new(ToolCatalog::default(), BTreeMap::new());
 
-    let response = app(router)
+    let response = test_app(router)
         .oneshot(
             Request::builder()
                 .method(Method::OPTIONS)
@@ -75,7 +215,7 @@ async fn server_answers_cors_preflight_for_root_endpoint() {
 #[tokio::test]
 async fn server_accepts_initialized_notification() {
     let router = ToolRouter::new(ToolCatalog::default(), BTreeMap::new());
-    let response = app(router)
+    let response = test_app(router)
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -101,7 +241,7 @@ async fn server_accepts_initialized_notification() {
 async fn root_endpoint_accepts_mcp_post_requests() {
     let router = ToolRouter::new(ToolCatalog::default(), BTreeMap::new());
 
-    let response = app(router)
+    let response = test_app(router)
         .oneshot(rpc_at(
             "/",
             "initialize",

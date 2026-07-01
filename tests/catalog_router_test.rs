@@ -21,10 +21,7 @@ fn tool(name: &str) -> Tool {
 
 #[test]
 fn rewrite_replaces_backtick_quoted_and_bare_tool_names() {
-    let names = vec![
-        "list_connections".to_string(),
-        "query".to_string(),
-    ];
+    let names = vec!["list_connections".to_string(), "query".to_string()];
 
     let input = "Call `list_connections` first, then \"query\", then query.";
     let output = rewrite_tool_references(input, "tablepro", &names);
@@ -37,10 +34,7 @@ fn rewrite_replaces_backtick_quoted_and_bare_tool_names() {
 
 #[test]
 fn rewrite_prefers_longer_tool_names_first() {
-    let names = vec![
-        "search".to_string(),
-        "search_repositories".to_string(),
-    ];
+    let names = vec!["search".to_string(), "search_repositories".to_string()];
 
     let input = "Use `search_repositories` and `search`.";
     let output = rewrite_tool_references(input, "github", &names);
