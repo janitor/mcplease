@@ -79,22 +79,27 @@ pub fn protected_resource_metadata_url(upstream_url: &Url) -> Url {
     metadata_url
 }
 
+pub fn authorization_server_metadata_url(issuer_url: &Url) -> Url {
+    let mut metadata_url = issuer_url.clone();
+    metadata_url.set_path("/.well-known/oauth-authorization-server");
+    metadata_url.set_query(None);
+    metadata_url.set_fragment(None);
+    metadata_url
+}
+
 pub async fn login_http_upstream(
     namespace: &str,
     upstream: &HttpUpstreamConfig,
     storage_path: PathBuf,
 ) -> Result<()> {
     let client = reqwest::Client::new();
-    let protected_resource = fetch_protected_resource_metadata(&client, &upstream.url).await?;
+    let protected_resource = fetch_protected_resource_metadata(&client, &upstream.url)
+        .await
+        .ok();
     let authorization_server = protected_resource
-        .authorization_servers
-        .first()
-        .ok_or_else(|| {
-            McpleaseError::InvalidConfig(format!(
-                "OAuth protected resource metadata for {namespace} did not list authorization_servers"
-            ))
-        })?
-        .clone();
+        .as_ref()
+        .and_then(|metadata| metadata.authorization_servers.first().cloned())
+        .unwrap_or_else(|| upstream.url.clone());
     let authorization_server_metadata =
         fetch_authorization_server_metadata(&client, &authorization_server).await?;
     let registration_endpoint = authorization_server_metadata
@@ -117,12 +122,33 @@ pub async fn login_http_upstream(
     );
 
     let registration = register_client(&client, &registration_endpoint, &redirect_uri).await?;
-    let scope = protected_resource
-        .scopes_supported
+    let supported_scopes = protected_resource
+        .as_ref()
+        .map(|metadata| metadata.scopes_supported.as_slice())
+        .unwrap_or(&authorization_server_metadata.scopes_supported);
+    let scope = supported_scopes
         .iter()
         .find(|scope| scope.as_str() == "mcp")
         .cloned()
-        .or_else(|| protected_resource.scopes_supported.first().cloned());
+        .or_else(|| {
+            supported_scopes
+                .iter()
+                .find(|scope| scope.as_str() == "offline")
+                .cloned()
+        })
+        .or_else(|| {
+            authorization_server_metadata
+                .scopes_supported
+                .iter()
+                .find(|scope| scope.as_str() == "offline")
+                .cloned()
+        })
+        .or_else(|| {
+            authorization_server_metadata
+                .scopes_supported
+                .first()
+                .cloned()
+        });
     let state = new_oauth_token();
     let code_verifier = new_oauth_token();
     let authorization_url = authorization_url(
@@ -196,6 +222,8 @@ struct AuthorizationServerMetadata {
     authorization_endpoint: Url,
     token_endpoint: Url,
     registration_endpoint: Option<Url>,
+    #[serde(default)]
+    scopes_supported: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -252,10 +280,7 @@ async fn fetch_authorization_server_metadata(
     client: &reqwest::Client,
     authorization_server: &Url,
 ) -> Result<AuthorizationServerMetadata> {
-    let mut metadata_url = authorization_server.clone();
-    metadata_url.set_path("/.well-known/oauth-authorization-server");
-    metadata_url.set_query(None);
-    metadata_url.set_fragment(None);
+    let metadata_url = authorization_server_metadata_url(authorization_server);
     client
         .get(metadata_url)
         .send()

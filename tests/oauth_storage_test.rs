@@ -1,7 +1,8 @@
 use mcplease::{
     oauth::{
-        format_oauth_timestamp, pkce_s256_challenge, protected_resource_metadata_url,
-        BearerTokenProvider, DatabaseOAuthTokenProvider, OAuthClient, OAuthToken, OAuthTokenStore,
+        authorization_server_metadata_url, format_oauth_timestamp, pkce_s256_challenge,
+        protected_resource_metadata_url, BearerTokenProvider, DatabaseOAuthTokenProvider,
+        OAuthClient, OAuthToken, OAuthTokenStore,
     },
     storage::open_database,
 };
@@ -90,6 +91,18 @@ fn protected_resource_metadata_url_uses_upstream_origin() {
     assert_eq!(
         metadata_url.as_str(),
         "https://gitlab.example.com/.well-known/oauth-protected-resource"
+    );
+}
+
+#[test]
+fn authorization_server_metadata_url_uses_upstream_origin() {
+    let upstream_url = Url::parse("https://mcp.fibery.io/mcp").unwrap();
+
+    let metadata_url = authorization_server_metadata_url(&upstream_url);
+
+    assert_eq!(
+        metadata_url.as_str(),
+        "https://mcp.fibery.io/.well-known/oauth-authorization-server"
     );
 }
 
