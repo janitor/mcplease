@@ -20,7 +20,7 @@ server:
 upstreams: {}
 "#;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AppConfig {
     pub version: u32,
     pub server: ServerConfig,
@@ -29,36 +29,36 @@ pub struct AppConfig {
     pub upstreams: BTreeMap<String, UpstreamConfig>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ServerConfig {
     pub listen: SocketAddr,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StorageConfig {
     pub path: PathBuf,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StatsConfig {
     pub enabled: bool,
     pub path: PathBuf,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum UpstreamConfig {
     Http(HttpUpstreamConfig),
     Stdio(StdioUpstreamConfig),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HttpUpstreamConfig {
     pub url: Url,
     pub headers: BTreeMap<String, String>,
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StdioUpstreamConfig {
     pub command: String,
     pub args: Vec<String>,

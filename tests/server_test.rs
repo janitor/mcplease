@@ -17,6 +17,7 @@ use mcplease::{
 };
 use serde_json::{json, Value};
 use tempfile::NamedTempFile;
+use tokio::sync::RwLock;
 use tower::ServiceExt;
 
 fn tool(name: &str) -> Tool {
@@ -46,7 +47,11 @@ impl UpstreamTransport for FakeUpstream {
 }
 
 fn test_app(router: ToolRouter) -> axum::Router {
-    app(router, ClientSessions::new(), None)
+    app(
+        Arc::new(RwLock::new(router)),
+        ClientSessions::new(),
+        None,
+    )
 }
 
 #[tokio::test]
@@ -64,7 +69,11 @@ async fn server_returns_initialize_result() {
 async fn initialize_returns_session_id_header() {
     let router = ToolRouter::new(ToolCatalog::default(), BTreeMap::new());
     let sessions = ClientSessions::new();
-    let response = app(router, sessions.clone(), None)
+    let response = app(
+        Arc::new(RwLock::new(router)),
+        sessions.clone(),
+        None,
+    )
         .oneshot(rpc(
             "initialize",
             json!({
@@ -106,7 +115,11 @@ async fn tools_call_records_stats_row() {
     let stats = recorder.sender();
     let sessions = ClientSessions::new();
 
-    let init_response = app(router.clone(), sessions.clone(), Some(stats.clone()))
+    let init_response = app(
+        Arc::new(RwLock::new(router.clone())),
+        sessions.clone(),
+        Some(stats.clone()),
+    )
         .oneshot(rpc(
             "initialize",
             json!({
@@ -125,7 +138,11 @@ async fn tools_call_records_stats_row() {
         .unwrap()
         .to_string();
 
-    let call_response = app(router, sessions, Some(stats))
+    let call_response = app(
+        Arc::new(RwLock::new(router)),
+        sessions,
+        Some(stats),
+    )
         .oneshot(
             Request::builder()
                 .method("POST")

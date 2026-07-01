@@ -1,0 +1,142 @@
+use std::{path::PathBuf, sync::Arc};
+
+use serde::Serialize;
+use tokio::sync::RwLock;
+use tracing::warn;
+
+use crate::{
+    config::{load_config, AppConfig},
+    error::Result,
+    registry::{discover_upstream, upstream_from_config},
+    reload::diff::{plan_upstream_reload, UpstreamAction},
+    router::ToolRouter,
+};
+
+#[derive(Debug, Clone, Default, Serialize, serde::Deserialize)]
+pub struct ReloadReport {
+    pub started: Vec<String>,
+    pub stopped: Vec<String>,
+    pub restarted: Vec<String>,
+    pub unhealthy: Vec<String>,
+    pub auth_required: Vec<String>,
+    pub restart_required: Vec<String>,
+}
+
+pub struct UpstreamManager {
+    router: Arc<RwLock<ToolRouter>>,
+    config_path: PathBuf,
+    applied_config: AppConfig,
+}
+
+impl UpstreamManager {
+    pub fn new(
+        router: Arc<RwLock<ToolRouter>>,
+        config_path: PathBuf,
+        applied_config: AppConfig,
+    ) -> Self {
+        Self {
+            router,
+            config_path,
+            applied_config,
+        }
+    }
+
+    pub async fn apply_reload(&mut self) -> Result<ReloadReport> {
+        let new_config = load_config(&self.config_path)?;
+        let mut report = ReloadReport::default();
+
+        if new_config.server != self.applied_config.server {
+            report.restart_required.push("server.listen".into());
+        }
+        if new_config.storage != self.applied_config.storage {
+            report.restart_required.push("storage.path".into());
+        }
+        if new_config.stats != self.applied_config.stats {
+            report.restart_required.push("stats".into());
+        }
+
+        let active = {
+            let router = self.router.read().await;
+            router.active_namespaces()
+        };
+
+        let actions = plan_upstream_reload(
+            &active,
+            &self.applied_config.upstreams,
+            &new_config.upstreams,
+        );
+
+        let storage_path = new_config.storage.path.clone();
+
+        for action in actions {
+            match action {
+                UpstreamAction::Stop(namespace) => {
+                    let mut router = self.router.write().await;
+                    router.remove_upstream(&namespace).await;
+                    report.stopped.push(namespace);
+                }
+                UpstreamAction::Start(namespace) => {
+                    self.start_upstream(&new_config, &namespace, storage_path.clone(), &mut report)
+                        .await;
+                }
+                UpstreamAction::Restart(namespace) => {
+                    {
+                        let mut router = self.router.write().await;
+                        router.remove_upstream(&namespace).await;
+                    }
+                    self.start_upstream(&new_config, &namespace, storage_path.clone(), &mut report)
+                        .await;
+                    if let Some(pos) = report.started.iter().position(|name| name == &namespace) {
+                        report.started.remove(pos);
+                        report.restarted.push(namespace);
+                    }
+                }
+            }
+        }
+
+        self.applied_config = new_config;
+        Ok(report)
+    }
+
+    async fn start_upstream(
+        &self,
+        config: &AppConfig,
+        namespace: &str,
+        storage_path: PathBuf,
+        report: &mut ReloadReport,
+    ) {
+        let discovery = discover_upstream(config, namespace, |ns, upstream| {
+            upstream_from_config(ns, upstream, storage_path)
+        })
+        .await;
+
+        if let Some(auth_required) = discovery.auth_required {
+            report.auth_required.push(auth_required);
+            return;
+        }
+
+        if let Some(unhealthy) = discovery.unhealthy {
+            report.unhealthy.push(unhealthy);
+            return;
+        }
+
+        let Some(upstream) = discovery.upstream else {
+            return;
+        };
+
+        let mut router = self.router.write().await;
+        if let Err(error) = router
+            .catalog_mut()
+            .add_upstream_tools(namespace, discovery.tools)
+        {
+            warn!(%namespace, error = %error, "failed to add upstream tools during reload");
+            drop(router);
+            let _ = upstream.shutdown().await;
+            report.unhealthy.push(namespace.to_string());
+            return;
+        }
+
+        router.insert_upstream(namespace.to_string(), upstream);
+        report.started.push(namespace.to_string());
+    }
+}

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 use tracing::warn;
@@ -22,6 +22,27 @@ impl ToolRouter {
 
     pub fn catalog(&self) -> &ToolCatalog {
         &self.catalog
+    }
+
+    pub fn active_namespaces(&self) -> BTreeSet<String> {
+        self.upstreams.keys().cloned().collect()
+    }
+
+    pub fn catalog_mut(&mut self) -> &mut ToolCatalog {
+        &mut self.catalog
+    }
+
+    pub fn insert_upstream(&mut self, namespace: String, upstream: BoxedUpstream) {
+        self.upstreams.insert(namespace, upstream);
+    }
+
+    pub async fn remove_upstream(&mut self, namespace: &str) -> usize {
+        if let Some(upstream) = self.upstreams.remove(namespace) {
+            if let Err(error) = upstream.shutdown().await {
+                warn!(%namespace, error = %error, "upstream shutdown failed during reload");
+            }
+        }
+        self.catalog.remove_upstream(namespace)
     }
 
     pub async fn call(&self, exposed_name: &str, arguments: Value) -> Result<Value> {

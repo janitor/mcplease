@@ -1,4 +1,4 @@
-use std::{sync::mpsc, time::Instant};
+use std::{sync::mpsc, sync::Arc, time::Instant};
 
 use axum::{
     extract::State,
@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use time::OffsetDateTime;
 use tower_http::cors::CorsLayer;
 use tracing::{debug, warn};
+use tokio::sync::RwLock;
 
 use crate::{
     mcp::{error, success, JsonRpcRequest, JsonRpcResponse, PROTOCOL_VERSION},
@@ -23,13 +24,13 @@ const UNKNOWN_CLIENT: &str = "unknown";
 
 #[derive(Clone)]
 struct AppState {
-    router: ToolRouter,
+    router: Arc<RwLock<ToolRouter>>,
     sessions: ClientSessions,
     stats: Option<mpsc::SyncSender<ToolCallEvent>>,
 }
 
 pub fn app(
-    router: ToolRouter,
+    router: Arc<RwLock<ToolRouter>>,
     sessions: ClientSessions,
     stats: Option<mpsc::SyncSender<ToolCallEvent>>,
 ) -> Router {
@@ -81,12 +82,15 @@ async fn handle_mcp(
             }
             response
         }
-        "tools/list" => json_response(success(
-            id,
-            json!({
-                "tools": state.router.catalog().list_tools()
-            }),
-        )),
+        "tools/list" => {
+            let router = state.router.read().await;
+            json_response(success(
+                id,
+                json!({
+                    "tools": router.catalog().list_tools()
+                }),
+            ))
+        }
         "tools/call" => {
             let name = request.params.get("name").and_then(Value::as_str);
             let arguments = request
@@ -104,7 +108,11 @@ async fn handle_mcp(
             let namespace = tool_namespace(name);
             debug!(tool = %name, client = %client_name, "routing tools/call");
             let started = Instant::now();
-            match state.router.call(name, arguments).await {
+            let call_result = {
+                let router = state.router.read().await;
+                router.call(name, arguments).await
+            };
+            match call_result {
                 Ok(result) => {
                     record_tool_call(
                         &state.stats,

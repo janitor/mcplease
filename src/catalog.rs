@@ -83,4 +83,21 @@ impl ToolCatalog {
             .cloned()
             .ok_or_else(|| McpleaseError::UnknownTool(exposed_name.to_string()))
     }
+
+    pub fn remove_upstream(&mut self, namespace: &str) -> usize {
+        let prefix = format!("{namespace}_");
+        let keys: Vec<String> = self
+            .mappings
+            .keys()
+            .filter(|name| name.starts_with(&prefix))
+            .cloned()
+            .collect();
+
+        for key in &keys {
+            self.exposed.remove(key);
+            self.mappings.remove(key);
+        }
+
+        keys.len()
+    }
 }

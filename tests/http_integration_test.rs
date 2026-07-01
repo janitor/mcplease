@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use axum::{
     body::{to_bytes, Body},
@@ -18,6 +18,7 @@ use mcplease::{
 };
 use serde_json::{json, Value};
 use tempfile::NamedTempFile;
+use tokio::sync::RwLock;
 use tower::ServiceExt;
 use url::Url;
 use wiremock::{
@@ -90,7 +91,11 @@ async fn mcplease_discovers_and_calls_fake_http_upstream() {
 
     let discovery = discover(&config).await;
     let router = ToolRouter::new(discovery.catalog, discovery.upstreams);
-    let response = app(router, ClientSessions::new(), None)
+    let response = app(
+        Arc::new(RwLock::new(router)),
+        ClientSessions::new(),
+        None,
+    )
         .oneshot(rpc("tools/list", json!({})))
         .await
         .unwrap();

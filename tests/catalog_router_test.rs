@@ -226,3 +226,17 @@ async fn router_rejects_unknown_namespace() {
 
     assert!(err.contains("unknown namespace"));
 }
+
+#[test]
+fn catalog_remove_upstream_drops_exposed_tools() {
+    let mut catalog = ToolCatalog::default();
+    catalog
+        .add_upstream_tools("github", vec![tool("search")])
+        .unwrap();
+
+    let removed = catalog.remove_upstream("github");
+
+    assert_eq!(removed, 1);
+    assert!(catalog.list_tools().is_empty());
+    assert!(catalog.resolve("github_search").is_err());
+}

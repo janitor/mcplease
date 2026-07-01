@@ -14,7 +14,7 @@ use mcplease::{
     config_path::resolve_stats_path,
     error::{McpleaseError, Result},
     mcp::Tool,
-    registry::discover_with_factory,
+    registry::{discover_upstream, discover_with_factory},
     router::ToolRouter,
     upstream::{BoxedUpstream, UpstreamTransport},
 };
@@ -264,4 +264,35 @@ fn upstream_config(url: &str, enabled: bool) -> UpstreamConfig {
         headers: BTreeMap::new(),
         enabled,
     })
+}
+
+#[tokio::test]
+async fn discover_upstream_returns_tools_for_one_namespace() {
+    let config = AppConfig {
+        version: 1,
+        server: ServerConfig {
+            listen: "127.0.0.1:7331".parse().unwrap(),
+        },
+        storage: test_storage_config(),
+        stats: test_stats_config(),
+        upstreams: BTreeMap::from([(
+            "github".to_string(),
+            upstream_config("http://127.0.0.1/mcp", true),
+        )]),
+    };
+
+    let result = discover_upstream(&config, "github", |_, _| {
+        Arc::new(FakeUpstream {
+            fail_initialize: false,
+            fail_list: false,
+            auth_required: false,
+            shutdown_calls: None,
+        })
+    })
+    .await;
+
+    assert!(result.upstream.is_some());
+    assert_eq!(result.tools.len(), 1);
+    assert!(result.auth_required.is_none());
+    assert!(result.unhealthy.is_none());
 }

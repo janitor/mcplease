@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use tracing::{debug, info, warn};
 
@@ -7,6 +7,7 @@ use crate::{
     config::{AppConfig, UpstreamConfig},
     error::McpleaseError,
     logging::redact_url,
+    mcp::Tool,
     oauth::DatabaseOAuthTokenProvider,
     upstream::{http::HttpUpstream, stdio::StdioUpstream, BoxedUpstream},
 };
@@ -18,13 +19,24 @@ pub struct Discovery {
     pub auth_required: Vec<String>,
 }
 
-pub async fn discover(config: &AppConfig) -> Discovery {
-    discover_with_factory(config, |namespace, upstream| match upstream {
+pub struct SingleDiscovery {
+    pub upstream: Option<BoxedUpstream>,
+    pub tools: Vec<Tool>,
+    pub unhealthy: Option<String>,
+    pub auth_required: Option<String>,
+}
+
+pub fn upstream_from_config(
+    namespace: &str,
+    upstream: &UpstreamConfig,
+    storage_path: PathBuf,
+) -> BoxedUpstream {
+    match upstream {
         UpstreamConfig::Http(upstream) => Arc::new(HttpUpstream::new_with_bearer_token_provider(
             namespace.to_string(),
             upstream.url.clone(),
             upstream.headers.clone(),
-            DatabaseOAuthTokenProvider::new(config.storage.path.clone()),
+            DatabaseOAuthTokenProvider::new(storage_path),
         )),
         UpstreamConfig::Stdio(upstream) => Arc::new(StdioUpstream::new(
             namespace.to_string(),
@@ -32,6 +44,12 @@ pub async fn discover(config: &AppConfig) -> Discovery {
             upstream.args.clone(),
             upstream.env.clone(),
         )),
+    }
+}
+
+pub async fn discover(config: &AppConfig) -> Discovery {
+    discover_with_factory(config, |namespace, upstream| {
+        upstream_from_config(namespace, upstream, config.storage.path.clone())
     })
     .await
 }
@@ -56,84 +74,18 @@ where
             continue;
         }
 
-        match upstream_config {
-            UpstreamConfig::Http(upstream) => {
-                let header_names: Vec<_> = upstream.headers.keys().cloned().collect();
-                debug!(
-                    %namespace,
-                    transport = "http",
-                    url = %redact_url(&upstream.url),
-                    header_names = ?header_names,
-                    "preparing upstream"
-                );
-            }
-            UpstreamConfig::Stdio(upstream) => {
-                let env_keys: Vec<_> = upstream.env.keys().cloned().collect();
-                debug!(
-                    %namespace,
-                    transport = "stdio",
-                    command = %upstream.command,
-                    env_keys = ?env_keys,
-                    "preparing upstream"
-                );
-            }
-        }
+        log_upstream_preparation(namespace, upstream_config);
 
-        let upstream = factory(namespace, upstream_config);
-
-        debug!(%namespace, "initializing upstream");
-        if let Err(error) = upstream.initialize().await {
-            if is_auth_required(&error) {
-                warn!(
-                    %namespace,
-                    error = %error,
-                    login_command = %format!("mcplease auth login {namespace}"),
-                    "upstream requires OAuth login"
-                );
-                auth_required.push(namespace.clone());
-                continue;
-            }
-            warn!(%namespace, error = %error, "upstream initialize failed");
-            unhealthy.push(namespace.clone());
-            continue;
-        }
-
-        debug!(%namespace, "listing upstream tools");
-        match upstream.list_tools().await {
-            Ok(tools) => {
-                let tool_count = tools.len();
-                if let Err(error) = catalog.add_upstream_tools(namespace, tools) {
-                    warn!(%namespace, error = %error, "failed to add upstream tools");
-                    if let Err(error) = upstream.shutdown().await {
-                        warn!(%namespace, error = %error, "upstream shutdown failed after discovery error");
-                    }
-                    unhealthy.push(namespace.clone());
-                    continue;
-                }
-                info!(%namespace, tool_count, "upstream tools discovered");
-                upstreams.insert(namespace.clone(), upstream);
-            }
-            Err(error) => {
-                if is_auth_required(&error) {
-                    warn!(
-                        %namespace,
-                        error = %error,
-                        login_command = %format!("mcplease auth login {namespace}"),
-                        "upstream requires OAuth login"
-                    );
-                    if let Err(error) = upstream.shutdown().await {
-                        warn!(%namespace, error = %error, "upstream shutdown failed after discovery error");
-                    }
-                    auth_required.push(namespace.clone());
-                    continue;
-                }
-                warn!(%namespace, error = %error, "upstream tools/list failed");
-                if let Err(error) = upstream.shutdown().await {
-                    warn!(%namespace, error = %error, "upstream shutdown failed after discovery error");
-                }
-                unhealthy.push(namespace.clone());
-            }
-        }
+        let result = discover_upstream(config, namespace, |ns, cfg| factory(ns, cfg)).await;
+        merge_single_discovery(
+            namespace,
+            result,
+            &mut catalog,
+            &mut upstreams,
+            &mut unhealthy,
+            &mut auth_required,
+        )
+        .await;
     }
 
     Discovery {
@@ -141,6 +93,159 @@ where
         upstreams,
         unhealthy,
         auth_required,
+    }
+}
+
+pub async fn discover_upstream<F>(
+    config: &AppConfig,
+    namespace: &str,
+    factory: F,
+) -> SingleDiscovery
+where
+    F: FnOnce(&str, &UpstreamConfig) -> BoxedUpstream,
+{
+    let Some(upstream_config) = config.upstreams.get(namespace) else {
+        return SingleDiscovery {
+            upstream: None,
+            tools: Vec::new(),
+            unhealthy: Some(namespace.to_string()),
+            auth_required: None,
+        };
+    };
+
+    if !upstream_config.enabled() {
+        return SingleDiscovery {
+            upstream: None,
+            tools: Vec::new(),
+            unhealthy: None,
+            auth_required: None,
+        };
+    }
+
+    log_upstream_preparation(namespace, upstream_config);
+    let upstream = factory(namespace, upstream_config);
+
+    debug!(%namespace, "initializing upstream");
+    if let Err(error) = upstream.initialize().await {
+        if is_auth_required(&error) {
+            warn!(
+                %namespace,
+                error = %error,
+                login_command = %format!("mcplease auth login {namespace}"),
+                "upstream requires OAuth login"
+            );
+            let _ = upstream.shutdown().await;
+            return SingleDiscovery {
+                upstream: None,
+                tools: Vec::new(),
+                unhealthy: None,
+                auth_required: Some(namespace.to_string()),
+            };
+        }
+        warn!(%namespace, error = %error, "upstream initialize failed");
+        let _ = upstream.shutdown().await;
+        return SingleDiscovery {
+            upstream: None,
+            tools: Vec::new(),
+            unhealthy: Some(namespace.to_string()),
+            auth_required: None,
+        };
+    }
+
+    debug!(%namespace, "listing upstream tools");
+    match upstream.list_tools().await {
+        Ok(tools) => SingleDiscovery {
+            upstream: Some(upstream),
+            tools,
+            unhealthy: None,
+            auth_required: None,
+        },
+        Err(error) => {
+            if is_auth_required(&error) {
+                warn!(
+                    %namespace,
+                    error = %error,
+                    login_command = %format!("mcplease auth login {namespace}"),
+                    "upstream requires OAuth login"
+                );
+                let _ = upstream.shutdown().await;
+                return SingleDiscovery {
+                    upstream: None,
+                    tools: Vec::new(),
+                    unhealthy: None,
+                    auth_required: Some(namespace.to_string()),
+                };
+            }
+            warn!(%namespace, error = %error, "upstream tools/list failed");
+            let _ = upstream.shutdown().await;
+            SingleDiscovery {
+                upstream: None,
+                tools: Vec::new(),
+                unhealthy: Some(namespace.to_string()),
+                auth_required: None,
+            }
+        }
+    }
+}
+
+async fn merge_single_discovery(
+    namespace: &str,
+    result: SingleDiscovery,
+    catalog: &mut ToolCatalog,
+    upstreams: &mut BTreeMap<String, BoxedUpstream>,
+    unhealthy: &mut Vec<String>,
+    auth_required: &mut Vec<String>,
+) {
+    if let Some(auth_required_namespace) = result.auth_required {
+        auth_required.push(auth_required_namespace);
+        return;
+    }
+
+    if let Some(unhealthy_namespace) = result.unhealthy {
+        unhealthy.push(unhealthy_namespace);
+        return;
+    }
+
+    let Some(upstream) = result.upstream else {
+        return;
+    };
+
+    let tool_count = result.tools.len();
+    match catalog.add_upstream_tools(namespace, result.tools) {
+        Ok(()) => {
+            info!(%namespace, tool_count, "upstream tools discovered");
+            upstreams.insert(namespace.to_string(), upstream);
+        }
+        Err(error) => {
+            warn!(%namespace, error = %error, "failed to add upstream tools");
+            let _ = upstream.shutdown().await;
+            unhealthy.push(namespace.to_string());
+        }
+    }
+}
+
+fn log_upstream_preparation(namespace: &str, upstream_config: &UpstreamConfig) {
+    match upstream_config {
+        UpstreamConfig::Http(upstream) => {
+            let header_names: Vec<_> = upstream.headers.keys().cloned().collect();
+            debug!(
+                %namespace,
+                transport = "http",
+                url = %redact_url(&upstream.url),
+                header_names = ?header_names,
+                "preparing upstream"
+            );
+        }
+        UpstreamConfig::Stdio(upstream) => {
+            let env_keys: Vec<_> = upstream.env.keys().cloned().collect();
+            debug!(
+                %namespace,
+                transport = "stdio",
+                command = %upstream.command,
+                env_keys = ?env_keys,
+                "preparing upstream"
+            );
+        }
     }
 }
 

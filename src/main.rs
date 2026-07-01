@@ -1,4 +1,4 @@
-use std::{io, path::PathBuf};
+use std::{io, path::PathBuf, sync::Arc};
 
 use axum::serve;
 use clap::{Parser, Subcommand};
@@ -7,6 +7,11 @@ use mcplease::{
     config_path::resolve_from_process,
     oauth::login_http_upstream,
     registry::discover,
+    reload::{
+        manager::UpstreamManager,
+        socket::{reload_socket_path, serve as serve_reload_socket},
+        watch::watch_config,
+    },
     router::ToolRouter,
     server::app,
     session::ClientSessions,
@@ -14,6 +19,7 @@ use mcplease::{
     stats::{open_readonly, render_usage_report, usage_sections},
 };
 use tokio::net::TcpListener;
+use tokio::sync::{Mutex, RwLock};
 use tracing::{debug, info, warn};
 
 #[derive(Debug, Parser)]
@@ -34,6 +40,10 @@ enum Command {
     Auth(AuthArgs),
     /// Toggle upstream MCP servers in config
     Tui(TuiArgs),
+    /// Edit config in $EDITOR
+    Edit(EditArgs),
+    /// Apply config changes to a running daemon
+    Reload(ReloadArgs),
 }
 
 #[derive(Debug, Parser)]
@@ -80,6 +90,18 @@ struct TuiArgs {
     config: Option<PathBuf>,
 }
 
+#[derive(Debug, Parser)]
+struct EditArgs {
+    #[arg(long)]
+    config: Option<PathBuf>,
+}
+
+#[derive(Debug, Parser)]
+struct ReloadArgs {
+    #[arg(long)]
+    config: Option<PathBuf>,
+}
+
 async fn shutdown_signal() {
     let ctrl_c = tokio::signal::ctrl_c();
 
@@ -110,6 +132,8 @@ async fn main() -> anyhow::Result<()> {
         Some(Command::Stats(args)) => run_stats(args),
         Some(Command::Auth(args)) => run_auth(args).await,
         Some(Command::Tui(args)) => run_tui(args),
+        Some(Command::Edit(args)) => run_edit(args),
+        Some(Command::Reload(args)) => run_reload(args),
     }
 }
 
@@ -145,6 +169,23 @@ fn run_stats(args: StatsArgs) -> anyhow::Result<()> {
 fn run_tui(args: TuiArgs) -> anyhow::Result<()> {
     let config_path = resolve_from_process(args.config);
     mcplease::tui::run(&config_path)?;
+    Ok(())
+}
+
+fn run_edit(args: EditArgs) -> anyhow::Result<()> {
+    let config_path = resolve_from_process(args.config);
+    mcplease::editor::edit_config(&config_path)?;
+    Ok(())
+}
+
+fn run_reload(args: ReloadArgs) -> anyhow::Result<()> {
+    let config_path = resolve_from_process(args.config);
+    let socket_path = reload_socket_path(&config_path);
+    let report = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(mcplease::reload::socket::request_reload(&socket_path))?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }
 
@@ -191,7 +232,26 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
         auth_required_upstreams = discovery.auth_required.len(),
         "upstream discovery finished"
     );
-    let router = ToolRouter::new(discovery.catalog, discovery.upstreams);
+    let router = Arc::new(RwLock::new(ToolRouter::new(
+        discovery.catalog,
+        discovery.upstreams,
+    )));
+    let manager = Arc::new(Mutex::new(UpstreamManager::new(
+        router.clone(),
+        config_path.clone(),
+        config.clone(),
+    )));
+
+    let socket_path = reload_socket_path(&config_path);
+    let socket_path_for_cleanup = socket_path.clone();
+    let manager_for_socket = manager.clone();
+    tokio::spawn(async move {
+        if let Err(error) = serve_reload_socket(socket_path, manager_for_socket).await {
+            warn!(error = %error, "reload socket server stopped");
+        }
+    });
+    tokio::spawn(watch_config(config_path.clone(), manager));
+
     let shutdown_router = router.clone();
     let listener = TcpListener::bind(config.server.listen).await?;
     info!(listen = %config.server.listen, "mcplease listening");
@@ -200,16 +260,26 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
         .with_graceful_shutdown(shutdown_signal())
         .await;
 
-    finish_server(server_result, shutdown_router, stats_recorder).await
+    finish_server(
+        server_result,
+        shutdown_router,
+        Some(socket_path_for_cleanup),
+        stats_recorder,
+    )
+    .await
 }
 
 async fn finish_server(
     server_result: io::Result<()>,
-    shutdown_router: ToolRouter,
+    shutdown_router: Arc<RwLock<ToolRouter>>,
+    socket_path: Option<PathBuf>,
     stats_recorder: Option<StatsRecorder>,
 ) -> anyhow::Result<()> {
     info!("shutting down upstreams");
-    shutdown_router.shutdown_all().await;
+    shutdown_router.read().await.shutdown_all().await;
+    if let Some(path) = socket_path {
+        let _ = std::fs::remove_file(path);
+    }
     if let Some(recorder) = stats_recorder {
         recorder.shutdown();
     }
@@ -238,6 +308,8 @@ mod tests {
         upstream::{BoxedUpstream, UpstreamTransport},
     };
     use serde_json::Value;
+
+    use tokio::sync::RwLock;
 
     use super::finish_server;
     use super::{Cli, Command};
@@ -272,14 +344,15 @@ mod tests {
         let upstream: BoxedUpstream = Arc::new(ShutdownCountingUpstream {
             shutdown_calls: shutdown_calls.clone(),
         });
-        let router = ToolRouter::new(
+        let router = Arc::new(RwLock::new(ToolRouter::new(
             ToolCatalog::default(),
             BTreeMap::from([("github".to_string(), upstream)]),
-        );
+        )));
 
         let result = finish_server(
             Err(io::Error::new(io::ErrorKind::Other, "serve failed")),
             router,
+            None,
             None,
         )
         .await;
@@ -323,6 +396,38 @@ mod tests {
 
         let Some(Command::Tui(args)) = cli.command else {
             panic!("expected tui command");
+        };
+        assert_eq!(args.config.unwrap(), std::path::PathBuf::from("./config.yaml"));
+    }
+
+    #[test]
+    fn cli_parses_edit_with_config() {
+        let cli = <Cli as clap::Parser>::try_parse_from([
+            "mcplease",
+            "edit",
+            "--config",
+            "./config.yaml",
+        ])
+        .unwrap();
+
+        let Some(Command::Edit(args)) = cli.command else {
+            panic!("expected edit command");
+        };
+        assert_eq!(args.config.unwrap(), std::path::PathBuf::from("./config.yaml"));
+    }
+
+    #[test]
+    fn cli_parses_reload_with_config() {
+        let cli = <Cli as clap::Parser>::try_parse_from([
+            "mcplease",
+            "reload",
+            "--config",
+            "./config.yaml",
+        ])
+        .unwrap();
+
+        let Some(Command::Reload(args)) = cli.command else {
+            panic!("expected reload command");
         };
         assert_eq!(args.config.unwrap(), std::path::PathBuf::from("./config.yaml"));
     }

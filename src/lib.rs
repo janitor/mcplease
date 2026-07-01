@@ -1,11 +1,13 @@
 pub mod catalog;
 pub mod config;
 pub mod config_path;
+pub mod editor;
 pub mod error;
 pub mod logging;
 pub mod mcp;
 pub mod oauth;
 pub mod registry;
+pub mod reload;
 pub mod router;
 pub mod secrets;
 pub mod server;
