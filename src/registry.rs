@@ -5,6 +5,7 @@ use tracing::{debug, info, warn};
 use crate::{
     catalog::ToolCatalog,
     config::{AppConfig, HttpUpstreamConfig},
+    logging::redact_url,
     upstream::{http::HttpUpstream, BoxedUpstream},
 };
 
@@ -42,7 +43,7 @@ where
         let header_names: Vec<_> = upstream_config.headers.keys().cloned().collect();
         debug!(
             %namespace,
-            url = %upstream_config.url,
+            url = %redact_url(&upstream_config.url),
             header_names = ?header_names,
             "preparing upstream"
         );

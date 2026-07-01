@@ -3,11 +3,13 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, CONTENT_TYPE};
 use serde_json::{json, Value};
+use tokio::sync::Mutex;
 use tracing::debug;
 use url::Url;
 
 use crate::{
     error::{McpleaseError, Result},
+    logging::redact_url,
     mcp::{JsonRpcResponse, Tool, ToolsListResult, PROTOCOL_VERSION},
     upstream::UpstreamTransport,
 };
@@ -17,6 +19,7 @@ pub struct HttpUpstream {
     url: Url,
     headers: HeaderMap,
     client: reqwest::Client,
+    session_id: Mutex<Option<HeaderValue>>,
 }
 
 impl HttpUpstream {
@@ -36,6 +39,7 @@ impl HttpUpstream {
             url,
             headers: header_map,
             client: reqwest::Client::new(),
+            session_id: Mutex::new(None),
         }
     }
 
@@ -48,7 +52,7 @@ impl HttpUpstream {
         debug!(
             namespace = %self.namespace,
             method,
-            url = %self.url,
+            url = %redact_url(&self.url),
             header_names = ?header_names,
             "sending upstream request"
         );
@@ -59,14 +63,20 @@ impl HttpUpstream {
             "params": params
         });
 
-        let response = self
+        let mut request = self
             .client
             .post(self.url.clone())
             .headers(self.headers.clone())
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json, text/event-stream")
             .header("MCP-Protocol-Version", PROTOCOL_VERSION)
-            .json(&body)
+            .json(&body);
+
+        if let Some(session_id) = self.session_id.lock().await.clone() {
+            request = request.header("Mcp-Session-Id", session_id);
+        }
+
+        let response = request
             .send()
             .await
             .map_err(|source| McpleaseError::UpstreamHttp {
@@ -74,11 +84,22 @@ impl HttpUpstream {
                 source,
             })?;
 
+        if let Some(session_id) = response.headers().get("mcp-session-id").cloned() {
+            *self.session_id.lock().await = Some(session_id);
+        }
+
         let status = response.status();
+        let content_type = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+            .to_string();
         debug!(
             namespace = %self.namespace,
             method,
             %status,
+            content_type,
             "received upstream response"
         );
 
@@ -90,14 +111,14 @@ impl HttpUpstream {
                     source,
                 })?;
 
-        let rpc: JsonRpcResponse =
-            response
-                .json()
-                .await
-                .map_err(|source| McpleaseError::UpstreamHttp {
-                    namespace: self.namespace.clone(),
-                    source,
-                })?;
+        let text = response
+            .text()
+            .await
+            .map_err(|source| McpleaseError::UpstreamHttp {
+                namespace: self.namespace.clone(),
+                source,
+            })?;
+        let rpc = parse_json_rpc_response(&text, &content_type)?;
 
         if let Some(error) = rpc.error {
             return Err(McpleaseError::UpstreamJsonRpc {
@@ -108,6 +129,52 @@ impl HttpUpstream {
 
         Ok(rpc.result.unwrap_or(Value::Null))
     }
+}
+
+fn parse_json_rpc_response(body: &str, content_type: &str) -> Result<JsonRpcResponse> {
+    let payload = if content_type.starts_with("text/event-stream") {
+        parse_sse_data(body)?
+    } else {
+        body.to_string()
+    };
+
+    match serde_json::from_str(&payload) {
+        Ok(response) => Ok(response),
+        Err(error) if !content_type.starts_with("text/event-stream") => {
+            let sse_payload = parse_sse_data(body);
+            match sse_payload {
+                Ok(payload) => serde_json::from_str(&payload).map_err(|sse_error| {
+                    McpleaseError::InvalidConfig(format!(
+                        "invalid SSE JSON-RPC response: {sse_error}"
+                    ))
+                }),
+                Err(_) => Err(McpleaseError::InvalidConfig(format!(
+                    "invalid JSON-RPC response: {error}"
+                ))),
+            }
+        }
+        Err(error) => Err(McpleaseError::InvalidConfig(format!(
+            "invalid JSON-RPC response: {error}"
+        ))),
+    }
+}
+
+fn parse_sse_data(body: &str) -> Result<String> {
+    let mut data_lines = Vec::new();
+
+    for line in body.lines() {
+        if let Some(data) = line.trim_start().strip_prefix("data:") {
+            data_lines.push(data.trim_start());
+        }
+    }
+
+    if data_lines.is_empty() {
+        return Err(McpleaseError::InvalidConfig(
+            "SSE response did not contain data lines".to_string(),
+        ));
+    }
+
+    Ok(data_lines.join("\n"))
 }
 
 #[async_trait]
