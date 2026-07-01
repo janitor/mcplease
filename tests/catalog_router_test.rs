@@ -1,6 +1,15 @@
-use serde_json::json;
+use std::{collections::BTreeMap, sync::Arc};
 
-use mcplease::{catalog::ToolCatalog, mcp::Tool};
+use async_trait::async_trait;
+use mcplease::{
+    catalog::ToolCatalog,
+    error::Result,
+    mcp::Tool,
+    router::ToolRouter,
+    upstream::{BoxedUpstream, UpstreamTransport},
+};
+use serde_json::{json, Value};
+use tokio::sync::Mutex;
 
 fn tool(name: &str) -> Tool {
     Tool {
@@ -31,4 +40,73 @@ fn resolving_unknown_tool_fails() {
     let err = catalog.resolve("github.search").unwrap_err().to_string();
 
     assert!(err.contains("unknown tool"));
+}
+
+#[derive(Default)]
+struct FakeUpstream {
+    calls: Mutex<Vec<(String, Value)>>,
+}
+
+#[async_trait]
+impl UpstreamTransport for FakeUpstream {
+    async fn initialize(&self) -> Result<()> {
+        Ok(())
+    }
+
+    async fn list_tools(&self) -> Result<Vec<Tool>> {
+        Ok(vec![tool("search")])
+    }
+
+    async fn call_tool(&self, original_name: &str, arguments: Value) -> Result<Value> {
+        self.calls
+            .lock()
+            .await
+            .push((original_name.to_string(), arguments));
+        Ok(json!({"content": [{"type": "text", "text": "ok"}]}))
+    }
+}
+
+#[tokio::test]
+async fn router_calls_original_tool_name_on_matching_upstream() {
+    let fake = Arc::new(FakeUpstream::default());
+    let mut upstreams: BTreeMap<String, BoxedUpstream> = BTreeMap::new();
+    upstreams.insert("github".to_string(), fake.clone());
+
+    let mut catalog = ToolCatalog::default();
+    catalog.add_upstream_tools("github", vec![tool("search")]).unwrap();
+
+    let router = ToolRouter::new(catalog, upstreams);
+    let result = router
+        .call("github.search", json!({"query": "rust"}))
+        .await
+        .unwrap();
+
+    assert_eq!(result["content"][0]["text"], "ok");
+    let calls = fake.calls.lock().await;
+    assert_eq!(calls[0].0, "search");
+    assert_eq!(calls[0].1, json!({"query": "rust"}));
+}
+
+#[tokio::test]
+async fn router_rejects_tool_without_namespace_separator() {
+    let router = ToolRouter::new(ToolCatalog::default(), BTreeMap::new());
+
+    let err = router.call("search", json!({})).await.unwrap_err().to_string();
+
+    assert!(err.contains("invalid tool name"));
+}
+
+#[tokio::test]
+async fn router_rejects_unknown_namespace() {
+    let mut catalog = ToolCatalog::default();
+    catalog.add_upstream_tools("github", vec![tool("search")]).unwrap();
+    let router = ToolRouter::new(catalog, BTreeMap::new());
+
+    let err = router
+        .call("github.search", json!({}))
+        .await
+        .unwrap_err()
+        .to_string();
+
+    assert!(err.contains("unknown namespace"));
 }
