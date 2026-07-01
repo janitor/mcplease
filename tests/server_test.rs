@@ -42,7 +42,7 @@ async fn server_lists_namespaced_tools() {
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let value: Value = serde_json::from_slice(&body).unwrap();
 
-    assert_eq!(value["result"]["tools"][0]["name"], "github.search");
+    assert_eq!(value["result"]["tools"][0]["name"], "github_search");
 }
 
 #[tokio::test]

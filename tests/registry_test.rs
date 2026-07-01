@@ -85,7 +85,7 @@ async fn discovery_omits_failed_upstreams_but_keeps_healthy_ones() {
     })
     .await;
 
-    assert_eq!(discovery.catalog.list_tools()[0].name, "github.search");
+    assert_eq!(discovery.catalog.list_tools()[0].name, "github_search");
     assert!(discovery.upstreams.contains_key("github"));
     assert!(!discovery.upstreams.contains_key("linear"));
     assert_eq!(discovery.unhealthy, vec!["linear".to_string()]);
@@ -121,7 +121,7 @@ async fn discovery_skips_disabled_upstreams() {
     })
     .await;
 
-    assert_eq!(discovery.catalog.list_tools()[0].name, "github.search");
+    assert_eq!(discovery.catalog.list_tools()[0].name, "github_search");
     assert!(discovery.upstreams.contains_key("github"));
     assert!(!discovery.upstreams.contains_key("linear"));
     assert!(discovery.unhealthy.is_empty());

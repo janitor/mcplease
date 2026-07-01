@@ -17,6 +17,8 @@ use crate::{
 };
 
 const STDIO_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+const STDIO_INIT_RETRY_DELAY: Duration = Duration::from_millis(100);
+const STDIO_INIT_MAX_ATTEMPTS: usize = 5;
 
 pub struct StdioUpstream {
     namespace: String,
@@ -133,16 +135,65 @@ impl StdioUpstream {
         Ok(rpc.result.unwrap_or(Value::Null))
     }
 
-    async fn notify(&self, method: &str, params: Value) -> Result<()> {
+    async fn notify(&self, method: &str) -> Result<()> {
         let mut guard = self.session.lock().await;
         let namespace = self.namespace.clone();
         let session = self.ensure_session(&mut guard)?;
         let body = json!({
             "jsonrpc": "2.0",
             "method": method,
-            "params": params,
         });
         write_json_line(&namespace, &mut session.stdin, &body).await
+    }
+
+    async fn complete_handshake(&self) -> Result<()> {
+        let mut guard = self.session.lock().await;
+        let namespace = self.namespace.clone();
+        let session = self.ensure_session(&mut guard)?;
+        let request_id = session.next_id;
+        session.next_id += 1;
+
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {
+                    "name": "mcplease",
+                    "version": env!("CARGO_PKG_VERSION")
+                }
+            },
+        });
+        write_json_line(&namespace, &mut session.stdin, &body).await?;
+        let rpc = read_response(&namespace, &mut session.stdout, request_id).await?;
+
+        if let Some(error) = rpc.error {
+            return Err(McpleaseError::UpstreamJsonRpc {
+                namespace,
+                message: error.message,
+            });
+        }
+
+        let notification = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized",
+        });
+        write_json_line(&namespace, &mut session.stdin, &notification).await?;
+        tokio::time::sleep(STDIO_INIT_RETRY_DELAY).await;
+        Ok(())
+    }
+
+    async fn request_tools_list(&self) -> Result<Vec<Tool>> {
+        let value = self.request("tools/list", json!({})).await?;
+        let result: ToolsListResult = serde_json::from_value(value).map_err(|error| {
+            McpleaseError::InvalidConfig(format!(
+                "invalid tools/list response from {}: {error}",
+                self.namespace
+            ))
+        })?;
+        Ok(result.tools)
     }
 }
 
@@ -240,30 +291,32 @@ fn id_matches(id: &JsonRpcId, expected: u64) -> bool {
 #[async_trait]
 impl UpstreamTransport for StdioUpstream {
     async fn initialize(&self) -> Result<()> {
-        self.request(
-            "initialize",
-            json!({
-                "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": {
-                    "name": "mcplease",
-                    "version": env!("CARGO_PKG_VERSION")
-                }
-            }),
-        )
-        .await?;
-        self.notify("notifications/initialized", json!({})).await
+        self.complete_handshake().await
     }
 
     async fn list_tools(&self) -> Result<Vec<Tool>> {
-        let value = self.request("tools/list", json!({})).await?;
-        let result: ToolsListResult = serde_json::from_value(value).map_err(|error| {
-            McpleaseError::InvalidConfig(format!(
-                "invalid tools/list response from {}: {error}",
-                self.namespace
-            ))
-        })?;
-        Ok(result.tools)
+        for attempt in 0..STDIO_INIT_MAX_ATTEMPTS {
+            match self.request_tools_list().await {
+                Ok(tools) => return Ok(tools),
+                Err(McpleaseError::UpstreamJsonRpc { namespace, message })
+                    if message.contains("Session not initialized") =>
+                {
+                    if attempt + 1 == STDIO_INIT_MAX_ATTEMPTS {
+                        return Err(McpleaseError::UpstreamJsonRpc { namespace, message });
+                    }
+                    debug!(
+                        namespace = %namespace,
+                        attempt = attempt + 1,
+                        "stdio upstream session not ready, resending initialized notification"
+                    );
+                    self.notify("notifications/initialized").await?;
+                    tokio::time::sleep(STDIO_INIT_RETRY_DELAY).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+
+        unreachable!("list_tools retry loop exits via return")
     }
 
     async fn call_tool(&self, original_name: &str, arguments: Value) -> Result<Value> {

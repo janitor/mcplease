@@ -82,6 +82,53 @@ for line in sys.stdin:
 time.sleep(3600)
 "#;
 
+const DELAYED_SESSION_READY: &str = r#"#!/usr/bin/env python3
+import json
+import sys
+
+initialized_notifications = 0
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+
+    if method == "initialize" and req_id is not None:
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "serverInfo": {"name": "fake", "version": "0.1.0"},
+            },
+        }), flush=True)
+    elif method == "notifications/initialized":
+        initialized_notifications += 1
+    elif method == "tools/list" and req_id is not None:
+        if initialized_notifications < 2:
+            print(json.dumps({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {
+                    "code": -32600,
+                    "message": "Invalid request: Session not initialized",
+                },
+            }), flush=True)
+        else:
+            print(json.dumps({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "tools": [{
+                        "name": "search",
+                        "description": "Search",
+                        "inputSchema": {"type": "object"},
+                    }],
+                },
+            }), flush=True)
+"#;
+
 fn write_fake_server(script: &str) -> (TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fake_mcp.py");
@@ -140,4 +187,19 @@ async fn stdio_upstream_shutdown_kills_on_timeout() {
 
     upstream.initialize().await.unwrap();
     upstream.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn stdio_upstream_retries_tools_list_when_session_not_ready_yet() {
+    let (_dir, script) = write_fake_server(DELAYED_SESSION_READY);
+    let upstream = StdioUpstream::new(
+        "fake",
+        script.to_string_lossy().to_string(),
+        vec![],
+        BTreeMap::new(),
+    );
+
+    upstream.initialize().await.unwrap();
+    let tools = upstream.list_tools().await.unwrap();
+    assert_eq!(tools[0].name, "search");
 }

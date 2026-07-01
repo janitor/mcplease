@@ -129,6 +129,63 @@ impl HttpUpstream {
 
         Ok(rpc.result.unwrap_or(Value::Null))
     }
+
+    async fn notify(&self, method: &str) -> Result<()> {
+        let header_names: Vec<_> = self
+            .headers
+            .keys()
+            .map(|name| name.as_str().to_string())
+            .collect();
+        debug!(
+            namespace = %self.namespace,
+            method,
+            url = %redact_url(&self.url),
+            header_names = ?header_names,
+            "sending upstream notification"
+        );
+        let body = json!({
+            "jsonrpc": "2.0",
+            "method": method,
+        });
+
+        let mut request = self
+            .client
+            .post(self.url.clone())
+            .headers(self.headers.clone())
+            .header(CONTENT_TYPE, "application/json")
+            .header(ACCEPT, "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", PROTOCOL_VERSION)
+            .json(&body);
+
+        if let Some(session_id) = self.session_id.lock().await.clone() {
+            request = request.header("Mcp-Session-Id", session_id);
+        }
+
+        let response = request
+            .send()
+            .await
+            .map_err(|source| McpleaseError::UpstreamHttp {
+                namespace: self.namespace.clone(),
+                source,
+            })?;
+
+        if let Some(session_id) = response.headers().get("mcp-session-id").cloned() {
+            *self.session_id.lock().await = Some(session_id);
+        }
+
+        let status = response.status();
+        if status.is_success() || status == reqwest::StatusCode::ACCEPTED {
+            return Ok(());
+        }
+
+        warn!(
+            namespace = %self.namespace,
+            method,
+            %status,
+            "upstream notification returned unexpected status"
+        );
+        Ok(())
+    }
 }
 
 fn parse_json_rpc_response(body: &str, content_type: &str) -> Result<JsonRpcResponse> {
@@ -192,7 +249,7 @@ impl UpstreamTransport for HttpUpstream {
             }),
         )
         .await?;
-        Ok(())
+        self.notify("notifications/initialized").await
     }
 
     async fn list_tools(&self) -> Result<Vec<Tool>> {

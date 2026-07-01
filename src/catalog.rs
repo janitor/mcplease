@@ -21,7 +21,7 @@ impl ToolCatalog {
     pub fn add_upstream_tools(&mut self, namespace: &str, tools: Vec<Tool>) -> Result<()> {
         for mut tool in tools {
             let original_name = tool.name.clone();
-            let exposed_name = format!("{namespace}.{original_name}");
+            let exposed_name = format!("{namespace}_{original_name}");
             tool.name = exposed_name.clone();
 
             self.exposed.insert(exposed_name.clone(), tool);

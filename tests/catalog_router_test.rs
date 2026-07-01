@@ -27,10 +27,10 @@ fn catalog_namespaces_tools_and_preserves_original_name() {
         .unwrap();
 
     let tools = catalog.list_tools();
-    assert_eq!(tools[0].name, "github.search");
+    assert_eq!(tools[0].name, "github_search");
     assert_eq!(tools[0].description.as_deref(), Some("search description"));
 
-    let mapping = catalog.resolve("github.search").unwrap();
+    let mapping = catalog.resolve("github_search").unwrap();
     assert_eq!(mapping.namespace, "github");
     assert_eq!(mapping.original_name, "search");
 }
@@ -81,7 +81,7 @@ async fn router_calls_original_tool_name_on_matching_upstream() {
 
     let router = ToolRouter::new(catalog, upstreams);
     let result = router
-        .call("github.search", json!({"query": "rust"}))
+        .call("github_search", json!({"query": "rust"}))
         .await
         .unwrap();
 
@@ -92,7 +92,29 @@ async fn router_calls_original_tool_name_on_matching_upstream() {
 }
 
 #[tokio::test]
-async fn router_rejects_tool_without_namespace_separator() {
+async fn router_calls_original_tool_name_for_underscored_tool() {
+    let fake = Arc::new(FakeUpstream::default());
+    let mut upstreams: BTreeMap<String, BoxedUpstream> = BTreeMap::new();
+    upstreams.insert("tablepro".to_string(), fake.clone());
+
+    let mut catalog = ToolCatalog::default();
+    catalog
+        .add_upstream_tools("tablepro", vec![tool("list_connections")])
+        .unwrap();
+
+    let router = ToolRouter::new(catalog, upstreams);
+    let result = router
+        .call("tablepro_list_connections", json!({}))
+        .await
+        .unwrap();
+
+    assert_eq!(result["content"][0]["text"], "ok");
+    let calls = fake.calls.lock().await;
+    assert_eq!(calls[0].0, "list_connections");
+}
+
+#[tokio::test]
+async fn router_rejects_unlisted_tool() {
     let router = ToolRouter::new(ToolCatalog::default(), BTreeMap::new());
 
     let err = router
@@ -101,7 +123,7 @@ async fn router_rejects_tool_without_namespace_separator() {
         .unwrap_err()
         .to_string();
 
-    assert!(err.contains("invalid tool name"));
+    assert!(err.contains("unknown tool"));
 }
 
 #[tokio::test]
@@ -113,7 +135,7 @@ async fn router_rejects_unknown_namespace() {
     let router = ToolRouter::new(catalog, BTreeMap::new());
 
     let err = router
-        .call("github.search", json!({}))
+        .call("github_search", json!({}))
         .await
         .unwrap_err()
         .to_string();

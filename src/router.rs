@@ -25,15 +25,11 @@ impl ToolRouter {
     }
 
     pub async fn call(&self, exposed_name: &str, arguments: Value) -> Result<Value> {
-        let (namespace, _) = exposed_name
-            .split_once('.')
-            .ok_or_else(|| McpleaseError::InvalidToolName(exposed_name.to_string()))?;
-
         let mapping = self.catalog.resolve(exposed_name)?;
         let upstream = self
             .upstreams
-            .get(namespace)
-            .ok_or_else(|| McpleaseError::UnknownNamespace(namespace.to_string()))?;
+            .get(&mapping.namespace)
+            .ok_or_else(|| McpleaseError::UnknownNamespace(mapping.namespace.clone()))?;
 
         upstream.call_tool(&mapping.original_name, arguments).await
     }
