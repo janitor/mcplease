@@ -1,17 +1,38 @@
 use std::path::PathBuf;
 
 use axum::serve;
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use mcplease::{
-    config::load_or_create_config, config_path::resolve_from_process, registry::discover,
-    router::ToolRouter, server::app, session::ClientSessions, stats::StatsRecorder,
+    config::load_or_create_config,
+    config_path::resolve_from_process,
+    registry::discover,
+    router::ToolRouter,
+    server::app,
+    session::ClientSessions,
+    stats::StatsRecorder,
+    stats::{open_readonly, render_usage_report, usage_sections},
 };
 use tokio::net::TcpListener;
 use tracing::{debug, info, warn};
 
 #[derive(Debug, Parser)]
 #[command(name = "mcplease", version, about = "Local MCP aggregator daemon")]
-struct Args {
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+
+    #[command(flatten)]
+    serve: ServeArgs,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Show tool usage statistics
+    Stats(StatsArgs),
+}
+
+#[derive(Debug, Parser)]
+struct ServeArgs {
     #[arg(long)]
     config: Option<PathBuf>,
 
@@ -20,6 +41,12 @@ struct Args {
 
     #[arg(long, value_parser = ["trace", "debug", "info", "warn", "error"])]
     log_level: Option<String>,
+}
+
+#[derive(Debug, Parser)]
+struct StatsArgs {
+    #[arg(long)]
+    config: Option<PathBuf>,
 }
 
 async fn shutdown_signal() {
@@ -45,7 +72,24 @@ async fn shutdown_signal() {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let args = Args::parse();
+    let cli = Cli::parse();
+
+    match cli.command {
+        None => run_serve(cli.serve).await,
+        Some(Command::Stats(args)) => run_stats(args),
+    }
+}
+
+fn run_stats(args: StatsArgs) -> anyhow::Result<()> {
+    let config_path = resolve_from_process(args.config);
+    let config = load_or_create_config(&config_path)?;
+    let connection = open_readonly(&config.stats.path)?;
+    let sections = usage_sections(&connection)?;
+    print!("{}", render_usage_report(&sections));
+    Ok(())
+}
+
+async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
     mcplease::logging::init(args.json_logs, args.log_level.as_deref());
 
     let config_path = resolve_from_process(args.config);

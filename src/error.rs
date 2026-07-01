@@ -54,4 +54,7 @@ pub enum McpleaseError {
 
     #[error("failed to open stats database {path}: {message}")]
     StatsOpen { path: PathBuf, message: String },
+
+    #[error("failed to query stats database: {message}")]
+    StatsQuery { message: String },
 }
