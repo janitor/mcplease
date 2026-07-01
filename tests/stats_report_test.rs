@@ -1,10 +1,11 @@
 use std::time::Duration;
 
 use mcplease::stats::{
-    open_readonly, period_start_last_7_days, period_start_today, query_usage, render_usage_report,
-    usage_sections, StatsRecorder, ToolCallEvent,
+    open_readonly, period_start_last_7_days, period_start_today, period_start_today_at,
+    query_usage, render_usage_report, usage_sections, StatsRecorder, ToolCallEvent,
 };
 use tempfile::NamedTempFile;
+use time::{Date, Month, PrimitiveDateTime, Time, UtcOffset};
 
 fn seed_events(path: &std::path::Path) {
     let recorder = StatsRecorder::open(path).unwrap();
@@ -65,4 +66,73 @@ fn render_usage_report_includes_all_sections() {
     assert!(report.contains("All time"));
     assert!(report.contains("CLIENT"));
     assert!(report.contains("github_search"));
+}
+
+#[test]
+fn today_period_uses_local_midnight_in_utc_for_stored_utc_timestamps() {
+    let file = NamedTempFile::new().unwrap();
+    let recorder = StatsRecorder::open(file.path()).unwrap();
+    recorder.record(ToolCallEvent {
+        called_at: "2026-06-30T22:30:00Z".to_string(),
+        client_name: "cursor".to_string(),
+        tool_name: "github_search".to_string(),
+        namespace: "github".to_string(),
+        duration: Duration::from_millis(10),
+        success: true,
+        error_message: None,
+    });
+    recorder.shutdown();
+
+    let warsaw_noon = PrimitiveDateTime::new(
+        Date::from_calendar_date(2026, Month::July, 1).unwrap(),
+        Time::from_hms(12, 0, 0).unwrap(),
+    )
+    .assume_offset(UtcOffset::from_hms(2, 0, 0).unwrap());
+    let connection = open_readonly(file.path()).unwrap();
+    let today = query_usage(&connection, Some(&period_start_today_at(warsaw_noon))).unwrap();
+
+    assert_eq!(today.iter().map(|row| row.calls).sum::<u64>(), 1);
+}
+
+#[test]
+fn open_readonly_does_not_try_to_migrate_existing_stats_database() {
+    let file = NamedTempFile::new().unwrap();
+    let connection = rusqlite::Connection::open(file.path()).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE tool_calls (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                called_at TEXT NOT NULL,
+                client_name TEXT NOT NULL,
+                tool_name TEXT NOT NULL,
+                namespace TEXT NOT NULL,
+                duration_ms INTEGER NOT NULL,
+                success INTEGER NOT NULL,
+                error_message TEXT
+            );
+            INSERT INTO tool_calls (
+                called_at,
+                client_name,
+                tool_name,
+                namespace,
+                duration_ms,
+                success,
+                error_message
+            ) VALUES (
+                '2026-07-01T12:00:00Z',
+                'cursor',
+                'github_search',
+                'github',
+                10,
+                1,
+                NULL
+            );",
+        )
+        .unwrap();
+    drop(connection);
+
+    let readonly = open_readonly(file.path()).unwrap();
+    let rows = query_usage(&readonly, None).unwrap();
+
+    assert_eq!(rows.iter().map(|row| row.calls).sum::<u64>(), 1);
 }

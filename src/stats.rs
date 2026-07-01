@@ -157,10 +157,6 @@ pub fn open_readonly(path: &Path) -> Result<Connection> {
             path: path.to_path_buf(),
             message: source.to_string(),
         })?;
-    migrate(&connection).map_err(|source| McpleaseError::StatsOpen {
-        path: path.to_path_buf(),
-        message: source.to_string(),
-    })?;
     Ok(connection)
 }
 
@@ -297,11 +293,18 @@ fn local_today_label() -> String {
 }
 
 pub fn period_start_today() -> String {
-    format_called_at(now_local().replace_time(time::Time::MIDNIGHT))
+    period_start_today_at(now_local())
 }
 
 pub fn period_start_last_7_days() -> String {
-    format_called_at(now_local() - time::Duration::days(7))
+    format_called_at((now_local() - time::Duration::days(7)).to_offset(time::UtcOffset::UTC))
+}
+
+pub fn period_start_today_at(now: time::OffsetDateTime) -> String {
+    format_called_at(
+        now.replace_time(time::Time::MIDNIGHT)
+            .to_offset(time::UtcOffset::UTC),
+    )
 }
 
 fn now_local() -> time::OffsetDateTime {
