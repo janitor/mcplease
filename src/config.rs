@@ -275,3 +275,45 @@ where
         upstreams,
     })
 }
+
+pub fn set_upstream_enabled(path: &Path, namespace: &str, enabled: bool) -> Result<()> {
+    let raw = std::fs::read_to_string(path).map_err(|source| McpleaseError::ConfigRead {
+        path: path.to_path_buf(),
+        source,
+    })?;
+
+    let updated = set_upstream_enabled_in_str(&raw, namespace, enabled)?;
+    std::fs::write(path, updated).map_err(|source| McpleaseError::ConfigWrite {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+pub fn set_upstream_enabled_in_str(yaml: &str, namespace: &str, enabled: bool) -> Result<String> {
+    use serde_yaml::Value;
+
+    let mut root: Value = serde_yaml::from_str(yaml).map_err(|source| McpleaseError::ConfigParse {
+        path: "<inline>".into(),
+        source,
+    })?;
+
+    let upstreams = root
+        .get_mut("upstreams")
+        .and_then(Value::as_mapping_mut)
+        .ok_or_else(|| McpleaseError::InvalidConfig("config is missing upstreams".into()))?;
+
+    let upstream = upstreams
+        .get_mut(Value::from(namespace))
+        .ok_or_else(|| McpleaseError::UnknownNamespace(namespace.to_string()))?;
+
+    let mapping = upstream
+        .as_mapping_mut()
+        .ok_or_else(|| McpleaseError::InvalidConfig(format!("upstream {namespace} is not a map")))?;
+
+    mapping.insert(Value::from("enabled"), Value::from(enabled));
+
+    serde_yaml::to_string(&root).map_err(|source| McpleaseError::ConfigParse {
+        path: "<inline>".into(),
+        source,
+    })
+}

@@ -245,3 +245,48 @@ upstreams: {}
     assert_eq!(config.stats.path, PathBuf::from("/tmp/custom-usage.db"));
     assert_eq!(config.storage.path, PathBuf::from("/tmp/custom-usage.db"));
 }
+
+#[test]
+fn set_upstream_enabled_in_str_updates_yaml() {
+    let yaml = r#"
+version: 1
+server:
+  listen: 127.0.0.1:7331
+upstreams:
+  github:
+    transport: http
+    url: http://127.0.0.1:3101/mcp
+  sentry:
+    transport: stdio
+    command: npx
+"#;
+
+    let updated = mcplease::config::set_upstream_enabled_in_str(yaml, "github", false).unwrap();
+    let config = load_config_from_str(&updated, |_| None).unwrap();
+
+    let UpstreamConfig::Http(github) = config.upstreams.get("github").unwrap() else {
+        panic!("expected http upstream");
+    };
+    assert!(!github.enabled);
+
+    let UpstreamConfig::Stdio(sentry) = config.upstreams.get("sentry").unwrap() else {
+        panic!("expected stdio upstream");
+    };
+    assert!(sentry.enabled);
+}
+
+#[test]
+fn set_upstream_enabled_in_str_rejects_unknown_namespace() {
+    let yaml = r#"
+version: 1
+server:
+  listen: 127.0.0.1:7331
+upstreams: {}
+"#;
+
+    let err = mcplease::config::set_upstream_enabled_in_str(yaml, "missing", false)
+        .unwrap_err()
+        .to_string();
+
+    assert!(err.contains("unknown namespace"));
+}

@@ -32,6 +32,8 @@ enum Command {
     Stats(StatsArgs),
     /// Manage upstream authentication
     Auth(AuthArgs),
+    /// Toggle upstream MCP servers in config
+    Tui(TuiArgs),
 }
 
 #[derive(Debug, Parser)]
@@ -72,6 +74,12 @@ struct StatsArgs {
     config: Option<PathBuf>,
 }
 
+#[derive(Debug, Parser)]
+struct TuiArgs {
+    #[arg(long)]
+    config: Option<PathBuf>,
+}
+
 async fn shutdown_signal() {
     let ctrl_c = tokio::signal::ctrl_c();
 
@@ -101,6 +109,7 @@ async fn main() -> anyhow::Result<()> {
         None => run_serve(cli.serve).await,
         Some(Command::Stats(args)) => run_stats(args),
         Some(Command::Auth(args)) => run_auth(args).await,
+        Some(Command::Tui(args)) => run_tui(args),
     }
 }
 
@@ -130,6 +139,12 @@ fn run_stats(args: StatsArgs) -> anyhow::Result<()> {
     let connection = open_readonly(&config.storage.path)?;
     let sections = usage_sections(&connection)?;
     print!("{}", render_usage_report(&sections));
+    Ok(())
+}
+
+fn run_tui(args: TuiArgs) -> anyhow::Result<()> {
+    let config_path = resolve_from_process(args.config);
+    mcplease::tui::run(&config_path)?;
     Ok(())
 }
 
@@ -294,5 +309,21 @@ mod tests {
             login.config.unwrap(),
             std::path::PathBuf::from("./config.yaml")
         );
+    }
+
+    #[test]
+    fn cli_parses_tui_with_config() {
+        let cli = <Cli as clap::Parser>::try_parse_from([
+            "mcplease",
+            "tui",
+            "--config",
+            "./config.yaml",
+        ])
+        .unwrap();
+
+        let Some(Command::Tui(args)) = cli.command else {
+            panic!("expected tui command");
+        };
+        assert_eq!(args.config.unwrap(), std::path::PathBuf::from("./config.yaml"));
     }
 }
