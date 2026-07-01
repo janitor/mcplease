@@ -1,0 +1,68 @@
+use std::{collections::BTreeMap, sync::Arc};
+
+use tracing::{info, warn};
+
+use crate::{
+    catalog::ToolCatalog,
+    config::{AppConfig, HttpUpstreamConfig},
+    upstream::{http::HttpUpstream, BoxedUpstream},
+};
+
+pub struct Discovery {
+    pub catalog: ToolCatalog,
+    pub upstreams: BTreeMap<String, BoxedUpstream>,
+    pub unhealthy: Vec<String>,
+}
+
+pub async fn discover(config: &AppConfig) -> Discovery {
+    discover_with_factory(config, |namespace, upstream| {
+        Arc::new(HttpUpstream::new(
+            namespace.to_string(),
+            upstream.url.clone(),
+            upstream.headers.clone(),
+        ))
+    })
+    .await
+}
+
+pub async fn discover_with_factory<F>(config: &AppConfig, factory: F) -> Discovery
+where
+    F: Fn(&str, &HttpUpstreamConfig) -> BoxedUpstream,
+{
+    let mut catalog = ToolCatalog::default();
+    let mut upstreams = BTreeMap::new();
+    let mut unhealthy = Vec::new();
+
+    for (namespace, upstream_config) in &config.upstreams {
+        let upstream = factory(namespace, upstream_config);
+
+        if let Err(error) = upstream.initialize().await {
+            warn!(%namespace, error = %error, "upstream initialize failed");
+            unhealthy.push(namespace.clone());
+            continue;
+        }
+
+        match upstream.list_tools().await {
+            Ok(tools) => {
+                let tool_count = tools.len();
+                if let Err(error) = catalog.add_upstream_tools(namespace, tools) {
+                    warn!(%namespace, error = %error, "failed to add upstream tools");
+                    unhealthy.push(namespace.clone());
+                    continue;
+                }
+                info!(%namespace, tool_count, "upstream tools discovered");
+                upstreams.insert(namespace.clone(), upstream);
+            }
+            Err(error) => {
+                warn!(%namespace, error = %error, "upstream tools/list failed");
+                unhealthy.push(namespace.clone());
+            }
+        }
+    }
+
+    Discovery {
+        catalog,
+        upstreams,
+        unhealthy,
+    }
+}
