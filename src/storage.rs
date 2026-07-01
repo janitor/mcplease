@@ -39,6 +39,14 @@ pub fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         CREATE INDEX IF NOT EXISTS idx_tool_calls_client_name ON tool_calls(client_name);
         CREATE INDEX IF NOT EXISTS idx_tool_calls_tool_name ON tool_calls(tool_name);
 
+        CREATE TABLE IF NOT EXISTS oauth_clients (
+            authorization_server TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL,
+            client_secret TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS oauth_tokens (
             namespace TEXT NOT NULL,
             resource_uri TEXT NOT NULL,

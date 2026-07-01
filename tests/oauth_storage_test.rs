@@ -1,8 +1,16 @@
 use mcplease::{
-    oauth::{OAuthToken, OAuthTokenStore},
+    oauth::{
+        format_oauth_timestamp, pkce_s256_challenge, protected_resource_metadata_url,
+        BearerTokenProvider, DatabaseOAuthTokenProvider, OAuthClient, OAuthToken, OAuthTokenStore,
+    },
     storage::open_database,
 };
 use tempfile::NamedTempFile;
+use url::Url;
+use wiremock::{
+    matchers::{body_string_contains, method, path},
+    Mock, MockServer, ResponseTemplate,
+};
 
 #[test]
 fn token_store_saves_and_loads_token_by_namespace_and_resource() {
@@ -47,4 +55,156 @@ fn token_store_returns_none_when_token_is_missing() {
     let loaded = store.load("github", "https://example.com/mcp").unwrap();
 
     assert!(loaded.is_none());
+}
+
+#[test]
+fn token_store_saves_and_loads_oauth_client_by_authorization_server() {
+    let file = NamedTempFile::new().unwrap();
+    let connection = open_database(file.path()).unwrap();
+    let store = OAuthTokenStore::new(connection);
+
+    store
+        .save_client(&OAuthClient {
+            authorization_server: "https://auth.example.com".to_string(),
+            client_id: "client-1".to_string(),
+            client_secret: None,
+        })
+        .unwrap();
+
+    let loaded = store
+        .load_client("https://auth.example.com")
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(loaded.authorization_server, "https://auth.example.com");
+    assert_eq!(loaded.client_id, "client-1");
+    assert_eq!(loaded.client_secret, None);
+}
+
+#[test]
+fn protected_resource_metadata_url_uses_upstream_origin() {
+    let upstream_url = Url::parse("https://gitlab.example.com/api/v4/mcp").unwrap();
+
+    let metadata_url = protected_resource_metadata_url(&upstream_url);
+
+    assert_eq!(
+        metadata_url.as_str(),
+        "https://gitlab.example.com/.well-known/oauth-protected-resource"
+    );
+}
+
+#[test]
+fn pkce_s256_challenge_matches_rfc7636_example() {
+    let challenge = pkce_s256_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk");
+
+    assert_eq!(challenge, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+}
+
+#[test]
+fn oauth_timestamp_is_stored_without_fractional_seconds() {
+    let timestamp = time::OffsetDateTime::from_unix_timestamp(1_782_916_091)
+        .unwrap()
+        .replace_nanosecond(570_271_000)
+        .unwrap();
+
+    assert_eq!(format_oauth_timestamp(timestamp), "2026-07-01T14:28:11Z");
+}
+
+#[tokio::test]
+async fn database_provider_refreshes_expired_token_before_returning_bearer() {
+    let auth_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/.well-known/oauth-authorization-server"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "authorization_endpoint": format!("{}/oauth/authorize", auth_server.uri()),
+            "token_endpoint": format!("{}/oauth/token", auth_server.uri())
+        })))
+        .expect(1)
+        .mount(&auth_server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .and(body_string_contains("grant_type=refresh_token"))
+        .and(body_string_contains("refresh_token=refresh-1"))
+        .and(body_string_contains("client_id=client-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "access_token": "access-2",
+            "refresh_token": "refresh-2",
+            "token_type": "Bearer",
+            "scope": "mcp",
+            "expires_in": 7200
+        })))
+        .expect(1)
+        .mount(&auth_server)
+        .await;
+
+    let file = NamedTempFile::new().unwrap();
+    let store = OAuthTokenStore::new(open_database(file.path()).unwrap());
+    store
+        .save_client(&OAuthClient {
+            authorization_server: auth_server.uri(),
+            client_id: "client-1".to_string(),
+            client_secret: None,
+        })
+        .unwrap();
+    store
+        .save(&OAuthToken {
+            namespace: "gitlab".to_string(),
+            resource_uri: "https://gitlab.example.com/api/v4/mcp".to_string(),
+            authorization_server: auth_server.uri(),
+            access_token: "access-1".to_string(),
+            refresh_token: Some("refresh-1".to_string()),
+            token_type: "Bearer".to_string(),
+            scope: Some("mcp".to_string()),
+            expires_at: Some("2026-07-01T00:00:00Z".to_string()),
+        })
+        .unwrap();
+
+    let provider = DatabaseOAuthTokenProvider::new(file.path().to_path_buf());
+    let bearer = provider
+        .bearer_token("gitlab", "https://gitlab.example.com/api/v4/mcp")
+        .unwrap();
+
+    assert_eq!(bearer.as_deref(), Some("access-2"));
+
+    let loaded = OAuthTokenStore::new(open_database(file.path()).unwrap())
+        .load("gitlab", "https://gitlab.example.com/api/v4/mcp")
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded.access_token, "access-2");
+    assert_eq!(loaded.refresh_token.as_deref(), Some("refresh-2"));
+}
+
+#[test]
+fn database_provider_returns_fresh_token_without_refresh() {
+    let file = NamedTempFile::new().unwrap();
+    let expires_at =
+        format_oauth_timestamp(time::OffsetDateTime::now_utc() + time::Duration::hours(1));
+    let store = OAuthTokenStore::new(open_database(file.path()).unwrap());
+    store
+        .save_client(&OAuthClient {
+            authorization_server: "https://auth.example.com".to_string(),
+            client_id: "client-1".to_string(),
+            client_secret: None,
+        })
+        .unwrap();
+    store
+        .save(&OAuthToken {
+            namespace: "gitlab".to_string(),
+            resource_uri: "https://gitlab.example.com/api/v4/mcp".to_string(),
+            authorization_server: "https://auth.example.com".to_string(),
+            access_token: "access-1".to_string(),
+            refresh_token: Some("refresh-1".to_string()),
+            token_type: "Bearer".to_string(),
+            scope: Some("mcp".to_string()),
+            expires_at: Some(expires_at),
+        })
+        .unwrap();
+
+    let provider = DatabaseOAuthTokenProvider::new(file.path().to_path_buf());
+    let bearer = provider
+        .bearer_token("gitlab", "https://gitlab.example.com/api/v4/mcp")
+        .unwrap();
+
+    assert_eq!(bearer.as_deref(), Some("access-1"));
 }

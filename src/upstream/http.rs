@@ -151,12 +151,12 @@ impl HttpUpstream {
         );
 
         if status == reqwest::StatusCode::UNAUTHORIZED {
-            if let Some(metadata_url) = oauth_resource_metadata(response.headers()) {
-                return Err(McpleaseError::UpstreamAuthRequired {
-                    namespace: self.namespace.clone(),
-                    metadata: format!("; metadata: {metadata_url}"),
-                });
-            }
+            return Err(McpleaseError::UpstreamAuthRequired {
+                namespace: self.namespace.clone(),
+                metadata: oauth_resource_metadata(response.headers())
+                    .map(|metadata_url| format!("; metadata: {metadata_url}"))
+                    .unwrap_or_default(),
+            });
         }
 
         let response =
@@ -231,12 +231,12 @@ impl HttpUpstream {
 
         let status = response.status();
         if status == reqwest::StatusCode::UNAUTHORIZED {
-            if let Some(metadata_url) = oauth_resource_metadata(response.headers()) {
-                return Err(McpleaseError::UpstreamAuthRequired {
-                    namespace: self.namespace.clone(),
-                    metadata: format!("; metadata: {metadata_url}"),
-                });
-            }
+            return Err(McpleaseError::UpstreamAuthRequired {
+                namespace: self.namespace.clone(),
+                metadata: oauth_resource_metadata(response.headers())
+                    .map(|metadata_url| format!("; metadata: {metadata_url}"))
+                    .unwrap_or_default(),
+            });
         }
         if status.is_success() || status == reqwest::StatusCode::ACCEPTED {
             return Ok(());

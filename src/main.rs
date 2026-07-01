@@ -3,8 +3,9 @@ use std::{io, path::PathBuf};
 use axum::serve;
 use clap::{Parser, Subcommand};
 use mcplease::{
-    config::load_or_create_config,
+    config::{load_or_create_config, UpstreamConfig},
     config_path::resolve_from_process,
+    oauth::login_http_upstream,
     registry::discover,
     router::ToolRouter,
     server::app,
@@ -29,6 +30,28 @@ struct Cli {
 enum Command {
     /// Show tool usage statistics
     Stats(StatsArgs),
+    /// Manage upstream authentication
+    Auth(AuthArgs),
+}
+
+#[derive(Debug, Parser)]
+struct AuthArgs {
+    #[command(subcommand)]
+    command: AuthCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum AuthCommand {
+    /// Log in to an OAuth-protected upstream
+    Login(AuthLoginArgs),
+}
+
+#[derive(Debug, Parser)]
+struct AuthLoginArgs {
+    namespace: String,
+
+    #[arg(long)]
+    config: Option<PathBuf>,
 }
 
 #[derive(Debug, Parser)]
@@ -77,7 +100,28 @@ async fn main() -> anyhow::Result<()> {
     match cli.command {
         None => run_serve(cli.serve).await,
         Some(Command::Stats(args)) => run_stats(args),
+        Some(Command::Auth(args)) => run_auth(args).await,
     }
+}
+
+async fn run_auth(args: AuthArgs) -> anyhow::Result<()> {
+    match args.command {
+        AuthCommand::Login(args) => run_auth_login(args).await,
+    }
+}
+
+async fn run_auth_login(args: AuthLoginArgs) -> anyhow::Result<()> {
+    let config_path = resolve_from_process(args.config);
+    let config = load_or_create_config(&config_path)?;
+    let upstream = config
+        .upstreams
+        .get(&args.namespace)
+        .ok_or_else(|| anyhow::anyhow!("unknown upstream namespace: {}", args.namespace))?;
+    let UpstreamConfig::Http(upstream) = upstream else {
+        anyhow::bail!("auth login only supports HTTP upstreams");
+    };
+    login_http_upstream(&args.namespace, upstream, config.storage.path).await?;
+    Ok(())
 }
 
 fn run_stats(args: StatsArgs) -> anyhow::Result<()> {
@@ -181,6 +225,7 @@ mod tests {
     use serde_json::Value;
 
     use super::finish_server;
+    use super::{Cli, Command};
 
     struct ShutdownCountingUpstream {
         shutdown_calls: Arc<AtomicUsize>,
@@ -226,5 +271,28 @@ mod tests {
 
         assert!(result.is_err());
         assert_eq!(shutdown_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn cli_parses_auth_login_with_config_after_namespace() {
+        let cli = <Cli as clap::Parser>::try_parse_from([
+            "mcplease",
+            "auth",
+            "login",
+            "gitlab",
+            "--config",
+            "./config.yaml",
+        ])
+        .unwrap();
+
+        let Some(Command::Auth(args)) = cli.command else {
+            panic!("expected auth command");
+        };
+        let super::AuthCommand::Login(login) = args.command;
+        assert_eq!(login.namespace, "gitlab");
+        assert_eq!(
+            login.config.unwrap(),
+            std::path::PathBuf::from("./config.yaml")
+        );
     }
 }

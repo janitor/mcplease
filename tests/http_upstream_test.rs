@@ -124,6 +124,31 @@ async fn http_upstream_reports_oauth_challenge_as_auth_required() {
 }
 
 #[tokio::test]
+async fn http_upstream_reports_unauthorized_without_challenge_as_auth_required() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(json!({"method": "initialize"})))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "message": "401 Unauthorized"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let upstream = HttpUpstream::new(
+        "gitlab",
+        format!("{}/mcp", server.uri()).parse().unwrap(),
+        BTreeMap::new(),
+    );
+
+    let err = upstream.initialize().await.unwrap_err().to_string();
+
+    assert!(err.contains("upstream gitlab requires OAuth login"));
+    assert!(!err.contains("HTTP status client error"));
+}
+
+#[tokio::test]
 async fn http_upstream_calls_tool_with_original_name() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
