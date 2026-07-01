@@ -40,6 +40,11 @@ where
     );
 
     for (namespace, upstream_config) in &config.upstreams {
+        if !upstream_config.enabled {
+            debug!(%namespace, "upstream disabled, skipping");
+            continue;
+        }
+
         let header_names: Vec<_> = upstream_config.headers.keys().cloned().collect();
         debug!(
             %namespace,

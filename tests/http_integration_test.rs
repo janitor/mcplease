@@ -64,6 +64,7 @@ async fn mcplease_discovers_and_calls_fake_http_upstream() {
                 transport: Transport::Http,
                 url: Url::parse(&upstream.uri()).unwrap(),
                 headers: BTreeMap::new(),
+                enabled: true,
             },
         )]),
     };

@@ -92,6 +92,42 @@ upstreams:
 }
 
 #[test]
+fn disabled_upstream_is_parsed_with_enabled_false() {
+    let yaml = r#"
+version: 1
+server:
+  listen: 127.0.0.1:7331
+upstreams:
+  github:
+    transport: http
+    url: http://127.0.0.1:3101/mcp
+    enabled: false
+"#;
+
+    let config = load_config_from_str(yaml, |_| None).unwrap();
+
+    let github = config.upstreams.get("github").unwrap();
+    assert!(!github.enabled);
+}
+
+#[test]
+fn upstream_enabled_defaults_to_true() {
+    let yaml = r#"
+version: 1
+server:
+  listen: 127.0.0.1:7331
+upstreams:
+  github:
+    transport: http
+    url: http://127.0.0.1:3101/mcp
+"#;
+
+    let config = load_config_from_str(yaml, |_| None).unwrap();
+
+    assert!(config.upstreams.get("github").unwrap().enabled);
+}
+
+#[test]
 fn missing_config_file_is_created_with_empty_defaults() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("mcplease").join("config.yaml");

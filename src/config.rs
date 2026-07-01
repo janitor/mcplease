@@ -38,6 +38,7 @@ pub struct HttpUpstreamConfig {
     pub transport: Transport,
     pub url: Url,
     pub headers: BTreeMap<String, String>,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -58,6 +59,12 @@ struct RawHttpUpstreamConfig {
     url: Url,
     #[serde(default)]
     headers: BTreeMap<String, String>,
+    #[serde(default = "default_true")]
+    enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 pub fn load_config(path: &Path) -> Result<AppConfig> {
@@ -133,6 +140,7 @@ where
                 transport: upstream.transport,
                 url: upstream.url,
                 headers,
+                enabled: upstream.enabled,
             },
         );
     }
