@@ -59,6 +59,23 @@ pub fn migrate(connection: &Connection) -> rusqlite::Result<()> {
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             PRIMARY KEY(namespace, resource_uri)
+        );
+
+        CREATE TABLE IF NOT EXISTS known_tools (
+            namespace TEXT NOT NULL,
+            original_name TEXT NOT NULL,
+            exposed_name TEXT NOT NULL UNIQUE,
+            description TEXT,
+            input_schema TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            PRIMARY KEY(namespace, original_name)
+        );
+        CREATE INDEX IF NOT EXISTS idx_known_tools_exposed_name ON known_tools(exposed_name);
+        CREATE INDEX IF NOT EXISTS idx_known_tools_namespace ON known_tools(namespace);
+
+        CREATE TABLE IF NOT EXISTS disabled_tools (
+            exposed_name TEXT PRIMARY KEY,
+            disabled_at TEXT NOT NULL
         );",
     )
 }
