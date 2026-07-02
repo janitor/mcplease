@@ -75,12 +75,7 @@ async fn server_returns_initialize_result() {
 async fn initialize_returns_session_id_header() {
     let router = ToolRouter::new(ToolCatalog::default(), BTreeMap::new());
     let sessions = ClientSessions::new();
-    let response = app(
-        Arc::new(RwLock::new(router)),
-        sessions.clone(),
-        None,
-        None,
-    )
+    let response = app(Arc::new(RwLock::new(router)), sessions.clone(), None, None)
         .oneshot(rpc(
             "initialize",
             json!({
@@ -128,16 +123,16 @@ async fn tools_call_records_stats_row() {
         Some(stats.clone()),
         None,
     )
-        .oneshot(rpc(
-            "initialize",
-            json!({
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "clientInfo": {"name": "cursor", "version": "1.0"}
-            }),
-        ))
-        .await
-        .unwrap();
+    .oneshot(rpc(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "cursor", "version": "1.0"}
+        }),
+    ))
+    .await
+    .unwrap();
     let session_id = init_response
         .headers()
         .get("mcp-session-id")
@@ -146,12 +141,7 @@ async fn tools_call_records_stats_row() {
         .unwrap()
         .to_string();
 
-    let call_response = app(
-        Arc::new(RwLock::new(router)),
-        sessions,
-        Some(stats),
-        None,
-    )
+    let call_response = app(Arc::new(RwLock::new(router)), sessions, Some(stats), None)
         .oneshot(
             Request::builder()
                 .method("POST")

@@ -1,7 +1,4 @@
-use std::{
-    path::Path,
-    process::Command,
-};
+use std::{path::Path, process::Command};
 
 use crate::{
     config::load_or_create_config,
@@ -16,9 +13,9 @@ pub fn edit_config(path: &Path) -> Result<()> {
         .args(&args)
         .arg(path)
         .status()
-        .map_err(|source| McpleaseError::InvalidConfig(format!(
-            "failed to run editor {program}: {source}"
-        )))?;
+        .map_err(|source| {
+            McpleaseError::InvalidConfig(format!("failed to run editor {program}: {source}"))
+        })?;
 
     if status.success() {
         return Ok(());
@@ -34,9 +31,7 @@ fn resolve_editor() -> Result<(String, Vec<String>)> {
     let editor = std::env::var("EDITOR")
         .or_else(|_| std::env::var("VISUAL"))
         .map_err(|_| {
-            McpleaseError::InvalidConfig(
-                "EDITOR or VISUAL environment variable is not set".into(),
-            )
+            McpleaseError::InvalidConfig("EDITOR or VISUAL environment variable is not set".into())
         })?;
 
     let mut parts = editor.split_whitespace();

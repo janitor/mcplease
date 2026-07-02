@@ -72,11 +72,14 @@ upstreams:
     });
     let mut catalog = ToolCatalog::default();
     catalog
-        .add_upstream_tools("github", vec![Tool {
-            name: "search".into(),
-            description: None,
-            input_schema: json!({"type": "object"}),
-        }])
+        .add_upstream_tools(
+            "github",
+            vec![Tool {
+                name: "search".into(),
+                description: None,
+                input_schema: json!({"type": "object"}),
+            }],
+        )
         .unwrap();
     let router = Arc::new(RwLock::new(ToolRouter::new(
         catalog,

@@ -258,7 +258,12 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
 
     let server_result = serve(
         listener,
-        app(router, sessions, stats_sender, Some(config.storage.path.clone())),
+        app(
+            router,
+            sessions,
+            stats_sender,
+            Some(config.storage.path.clone()),
+        ),
     )
     .with_graceful_shutdown(shutdown_signal())
     .await;
@@ -389,18 +394,17 @@ mod tests {
 
     #[test]
     fn cli_parses_tui_with_config() {
-        let cli = <Cli as clap::Parser>::try_parse_from([
-            "mcplease",
-            "tui",
-            "--config",
-            "./config.yaml",
-        ])
-        .unwrap();
+        let cli =
+            <Cli as clap::Parser>::try_parse_from(["mcplease", "tui", "--config", "./config.yaml"])
+                .unwrap();
 
         let Some(Command::Tui(args)) = cli.command else {
             panic!("expected tui command");
         };
-        assert_eq!(args.config.unwrap(), std::path::PathBuf::from("./config.yaml"));
+        assert_eq!(
+            args.config.unwrap(),
+            std::path::PathBuf::from("./config.yaml")
+        );
     }
 
     #[test]
@@ -416,7 +420,10 @@ mod tests {
         let Some(Command::Edit(args)) = cli.command else {
             panic!("expected edit command");
         };
-        assert_eq!(args.config.unwrap(), std::path::PathBuf::from("./config.yaml"));
+        assert_eq!(
+            args.config.unwrap(),
+            std::path::PathBuf::from("./config.yaml")
+        );
     }
 
     #[test]
@@ -432,6 +439,9 @@ mod tests {
         let Some(Command::Reload(args)) = cli.command else {
             panic!("expected reload command");
         };
-        assert_eq!(args.config.unwrap(), std::path::PathBuf::from("./config.yaml"));
+        assert_eq!(
+            args.config.unwrap(),
+            std::path::PathBuf::from("./config.yaml")
+        );
     }
 }

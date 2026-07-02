@@ -30,10 +30,9 @@ pub async fn serve(
     })?;
 
     loop {
-        let (mut stream, _) = listener
-            .accept()
-            .await
-            .map_err(|source| McpleaseError::InvalidConfig(format!("reload socket accept: {source}")))?;
+        let (mut stream, _) = listener.accept().await.map_err(|source| {
+            McpleaseError::InvalidConfig(format!("reload socket accept: {source}"))
+        })?;
         let manager = manager.clone();
 
         tokio::spawn(async move {
@@ -41,9 +40,7 @@ pub async fn serve(
                 let mut manager = manager.lock().await;
                 match manager.apply_reload().await {
                     Ok(report) => serde_json::to_string(&report).unwrap_or_else(|_| "{}".into()),
-                    Err(error) => {
-                        serde_json::json!({ "error": error.to_string() }).to_string()
-                    }
+                    Err(error) => serde_json::json!({ "error": error.to_string() }).to_string(),
                 }
             };
 

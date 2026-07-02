@@ -292,10 +292,11 @@ pub fn set_upstream_enabled(path: &Path, namespace: &str, enabled: bool) -> Resu
 pub fn set_upstream_enabled_in_str(yaml: &str, namespace: &str, enabled: bool) -> Result<String> {
     use serde_yaml::Value;
 
-    let mut root: Value = serde_yaml::from_str(yaml).map_err(|source| McpleaseError::ConfigParse {
-        path: "<inline>".into(),
-        source,
-    })?;
+    let mut root: Value =
+        serde_yaml::from_str(yaml).map_err(|source| McpleaseError::ConfigParse {
+            path: "<inline>".into(),
+            source,
+        })?;
 
     let upstreams = root
         .get_mut("upstreams")
@@ -306,9 +307,9 @@ pub fn set_upstream_enabled_in_str(yaml: &str, namespace: &str, enabled: bool) -
         .get_mut(Value::from(namespace))
         .ok_or_else(|| McpleaseError::UnknownNamespace(namespace.to_string()))?;
 
-    let mapping = upstream
-        .as_mapping_mut()
-        .ok_or_else(|| McpleaseError::InvalidConfig(format!("upstream {namespace} is not a map")))?;
+    let mapping = upstream.as_mapping_mut().ok_or_else(|| {
+        McpleaseError::InvalidConfig(format!("upstream {namespace} is not a map"))
+    })?;
 
     mapping.insert(Value::from("enabled"), Value::from(enabled));
 

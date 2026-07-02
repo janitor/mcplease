@@ -1,9 +1,4 @@
-use std::{
-    fs,
-    os::unix::fs::PermissionsExt,
-    path::PathBuf,
-    sync::Mutex,
-};
+use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, sync::Mutex};
 
 use mcplease::config::load_or_create_config;
 use mcplease::editor::edit_config;
@@ -21,10 +16,7 @@ fn edit_config_runs_editor_with_config_path() {
     let script = temp.path().join("fake-editor.sh");
     fs::write(
         &script,
-        format!(
-            "#!/bin/sh\ntouch {}\n",
-            marker.to_string_lossy()
-        ),
+        format!("#!/bin/sh\ntouch {}\n", marker.to_string_lossy()),
     )
     .unwrap();
     let mut permissions = fs::metadata(&script).unwrap().permissions();

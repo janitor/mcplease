@@ -97,9 +97,9 @@ async fn mcplease_discovers_and_calls_fake_http_upstream() {
         None,
         None,
     )
-        .oneshot(rpc("tools/list", json!({})))
-        .await
-        .unwrap();
+    .oneshot(rpc("tools/list", json!({})))
+    .await
+    .unwrap();
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let value: Value = serde_json::from_slice(&body).unwrap();
 
