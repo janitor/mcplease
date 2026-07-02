@@ -11,6 +11,7 @@ The MVP supports:
 - `initialize`, `tools/list`, and `tools/call`;
 - namespaced tools such as `github.search_repositories`;
 - per-upstream headers with `${ENV_VAR}` expansion.
+- TUI toggles for upstreams and individual tools.
 
 ## Config Path
 
@@ -42,6 +43,14 @@ upstreams:
 ```bash
 cargo run -- --config ./config.yaml
 ```
+
+## TUI
+
+```bash
+cargo run -- tui --config ./config.yaml
+```
+
+Use `Tab` to switch between upstream and tool screens. Tool rows are populated from the last successful daemon discovery. Disabling a tool hides it from `tools/list` and rejects `tools/call` immediately; no reload is required.
 
 ## Logs
 
