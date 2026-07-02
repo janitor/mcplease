@@ -16,9 +16,12 @@ use mcplease::{
     mcp::Tool,
     registry::{discover_upstream, discover_with_factory},
     router::ToolRouter,
+    storage::open_database,
+    tool_policy::list_tool_rows,
     upstream::{BoxedUpstream, UpstreamTransport},
 };
 use serde_json::{json, Value};
+use tempfile::NamedTempFile;
 use url::Url;
 
 struct FakeUpstream {
@@ -295,4 +298,42 @@ async fn discover_upstream_returns_tools_for_one_namespace() {
     assert_eq!(result.tools.len(), 1);
     assert!(result.auth_required.is_none());
     assert!(result.unhealthy.is_none());
+}
+
+#[tokio::test]
+async fn discovery_records_known_tools_for_tui() {
+    let file = NamedTempFile::new().unwrap();
+    let config = AppConfig {
+        version: 1,
+        server: ServerConfig {
+            listen: "127.0.0.1:7331".parse().unwrap(),
+        },
+        storage: StorageConfig {
+            path: file.path().to_path_buf(),
+        },
+        stats: test_stats_config(),
+        upstreams: BTreeMap::from([(
+            "github".to_string(),
+            upstream_config("http://127.0.0.1:1/mcp", true),
+        )]),
+    };
+
+    let discovery = discover_with_factory(&config, |_, _| {
+        Arc::new(FakeUpstream {
+            fail_initialize: false,
+            fail_list: false,
+            auth_required: false,
+            shutdown_calls: None,
+        })
+    })
+    .await;
+
+    assert_eq!(discovery.catalog.list_tools()[0].name, "github_search");
+
+    let connection = open_database(file.path()).unwrap();
+    let rows = list_tool_rows(&connection).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].namespace, "github");
+    assert_eq!(rows[0].original_name, "search");
+    assert_eq!(rows[0].exposed_name, "github_search");
 }

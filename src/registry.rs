@@ -3,12 +3,14 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use tracing::{debug, info, warn};
 
 use crate::{
-    catalog::ToolCatalog,
+    catalog::{expose_upstream_tools, ToolCatalog},
     config::{AppConfig, UpstreamConfig},
     error::McpleaseError,
     logging::redact_url,
     mcp::Tool,
     oauth::DatabaseOAuthTokenProvider,
+    storage::open_database,
+    tool_policy::record_known_tools,
     upstream::{http::HttpUpstream, stdio::StdioUpstream, BoxedUpstream},
 };
 
@@ -154,12 +156,15 @@ where
 
     debug!(%namespace, "listing upstream tools");
     match upstream.list_tools().await {
-        Ok(tools) => SingleDiscovery {
-            upstream: Some(upstream),
-            tools,
-            unhealthy: None,
-            auth_required: None,
-        },
+        Ok(tools) => {
+            record_known_tools_for_namespace(config, namespace, tools.clone());
+            SingleDiscovery {
+                upstream: Some(upstream),
+                tools,
+                unhealthy: None,
+                auth_required: None,
+            }
+        }
         Err(error) => {
             if is_auth_required(&error) {
                 warn!(
@@ -184,6 +189,20 @@ where
                 unhealthy: Some(namespace.to_string()),
                 auth_required: None,
             }
+        }
+    }
+}
+
+fn record_known_tools_for_namespace(config: &AppConfig, namespace: &str, tools: Vec<Tool>) {
+    match open_database(&config.storage.path) {
+        Ok(connection) => {
+            let exposed = expose_upstream_tools(namespace, tools);
+            if let Err(error) = record_known_tools(&connection, namespace, exposed) {
+                warn!(%namespace, error = %error, "failed to record known tools");
+            }
+        }
+        Err(error) => {
+            warn!(%namespace, error = %error, "failed to open storage for known tools");
         }
     }
 }
