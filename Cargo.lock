@@ -1183,6 +1183,7 @@ dependencies = [
  "base64",
  "clap",
  "crossterm",
+ "futures-util",
  "notify",
  "ratatui",
  "regex",

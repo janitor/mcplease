@@ -4,6 +4,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         Arc,
     },
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -22,6 +23,7 @@ use mcplease::{
 };
 use serde_json::{json, Value};
 use tempfile::NamedTempFile;
+use tokio::{sync::Barrier, time::timeout};
 use url::Url;
 
 struct FakeUpstream {
@@ -29,11 +31,15 @@ struct FakeUpstream {
     fail_list: bool,
     auth_required: bool,
     shutdown_calls: Option<Arc<AtomicUsize>>,
+    initialize_barrier: Option<Arc<Barrier>>,
 }
 
 #[async_trait]
 impl UpstreamTransport for FakeUpstream {
     async fn initialize(&self) -> Result<()> {
+        if let Some(barrier) = &self.initialize_barrier {
+            barrier.wait().await;
+        }
         if self.auth_required {
             return Err(McpleaseError::UpstreamAuthRequired {
                 namespace: "github".to_string(),
@@ -116,6 +122,7 @@ async fn discovery_omits_failed_upstreams_but_keeps_healthy_ones() {
             fail_list: false,
             auth_required: false,
             shutdown_calls: None,
+            initialize_barrier: None,
         });
         upstream
     })
@@ -154,6 +161,7 @@ async fn discovery_skips_disabled_upstreams() {
             fail_list: false,
             auth_required: false,
             shutdown_calls: None,
+            initialize_barrier: None,
         });
         let _ = namespace;
         upstream
@@ -189,6 +197,7 @@ async fn router_shutdown_all_calls_each_upstream() {
             fail_list: false,
             auth_required: false,
             shutdown_calls: Some(calls.clone()),
+            initialize_barrier: None,
         })
     })
     .await;
@@ -222,6 +231,7 @@ async fn discovery_shuts_down_initialized_upstream_when_list_tools_fails() {
             fail_list: true,
             auth_required: false,
             shutdown_calls: Some(calls.clone()),
+            initialize_barrier: None,
         })
     })
     .await;
@@ -252,6 +262,7 @@ async fn discovery_separates_auth_required_upstreams_from_unhealthy() {
             fail_list: false,
             auth_required: true,
             shutdown_calls: None,
+            initialize_barrier: None,
         })
     })
     .await;
@@ -259,6 +270,55 @@ async fn discovery_separates_auth_required_upstreams_from_unhealthy() {
     assert!(discovery.upstreams.is_empty());
     assert!(discovery.unhealthy.is_empty());
     assert_eq!(discovery.auth_required, vec!["github".to_string()]);
+}
+
+#[tokio::test]
+async fn discovery_initializes_enabled_upstreams_concurrently() {
+    let config = AppConfig {
+        version: 1,
+        server: ServerConfig {
+            listen: "127.0.0.1:7331".parse().unwrap(),
+        },
+        storage: test_storage_config(),
+        stats: test_stats_config(),
+        upstreams: BTreeMap::from([
+            (
+                "github".to_string(),
+                upstream_config("http://127.0.0.1:1/mcp", true),
+            ),
+            (
+                "linear".to_string(),
+                upstream_config("http://127.0.0.1:2/mcp", true),
+            ),
+        ]),
+    };
+    let barrier = Arc::new(Barrier::new(2));
+
+    let result = timeout(Duration::from_millis(250), {
+        let barrier = barrier.clone();
+        discover_with_factory(&config, move |_, _| {
+            Arc::new(FakeUpstream {
+                fail_initialize: false,
+                fail_list: false,
+                auth_required: false,
+                shutdown_calls: None,
+                initialize_barrier: Some(barrier.clone()),
+            })
+        })
+    })
+    .await;
+
+    let discovery = result.expect("enabled upstreams should initialize concurrently");
+    let names: Vec<_> = discovery
+        .catalog
+        .list_tools()
+        .iter()
+        .map(|tool| tool.name.clone())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["github_search".to_string(), "linear_search".to_string()]
+    );
 }
 
 fn upstream_config(url: &str, enabled: bool) -> UpstreamConfig {
@@ -290,6 +350,7 @@ async fn discover_upstream_returns_tools_for_one_namespace() {
             fail_list: false,
             auth_required: false,
             shutdown_calls: None,
+            initialize_barrier: None,
         })
     })
     .await;
@@ -324,6 +385,7 @@ async fn discovery_records_known_tools_for_tui() {
             fail_list: false,
             auth_required: false,
             shutdown_calls: None,
+            initialize_barrier: None,
         })
     })
     .await;

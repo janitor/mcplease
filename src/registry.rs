@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use tracing::{debug, info, warn};
 
 use crate::{
@@ -70,15 +71,28 @@ where
         "starting upstream discovery"
     );
 
+    let mut discoveries = FuturesUnordered::new();
     for (namespace, upstream_config) in &config.upstreams {
         if !upstream_config.enabled() {
             debug!(%namespace, "upstream disabled, skipping");
             continue;
         }
 
-        log_upstream_preparation(namespace, upstream_config);
+        let namespace = namespace.as_str();
+        let factory = &factory;
+        discoveries.push(async move {
+            let result = discover_upstream(config, namespace, |ns, cfg| factory(ns, cfg)).await;
+            (namespace, result)
+        });
+    }
 
-        let result = discover_upstream(config, namespace, |ns, cfg| factory(ns, cfg)).await;
+    let mut results = Vec::new();
+    while let Some(result) = discoveries.next().await {
+        results.push(result);
+    }
+    results.sort_by(|(left, _), (right, _)| left.cmp(right));
+
+    for (namespace, result) in results {
         merge_single_discovery(
             namespace,
             result,
