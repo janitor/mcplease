@@ -256,9 +256,12 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
     let listener = TcpListener::bind(config.server.listen).await?;
     info!(listen = %config.server.listen, "mcplease listening");
 
-    let server_result = serve(listener, app(router, sessions, stats_sender))
-        .with_graceful_shutdown(shutdown_signal())
-        .await;
+    let server_result = serve(
+        listener,
+        app(router, sessions, stats_sender, Some(config.storage.path.clone())),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await;
 
     finish_server(
         server_result,

@@ -13,11 +13,13 @@ use mcplease::{
     server::app,
     session::ClientSessions,
     stats::StatsRecorder,
+    storage::open_database,
+    tool_policy::{record_known_tools, set_tool_disabled},
     upstream::{BoxedUpstream, UpstreamTransport},
 };
 use serde_json::{json, Value};
 use tempfile::NamedTempFile;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tower::ServiceExt;
 
 fn tool(name: &str) -> Tool {
@@ -29,7 +31,9 @@ fn tool(name: &str) -> Tool {
 }
 
 #[derive(Default)]
-struct FakeUpstream;
+struct FakeUpstream {
+    calls: Mutex<usize>,
+}
 
 #[async_trait]
 impl UpstreamTransport for FakeUpstream {
@@ -42,6 +46,7 @@ impl UpstreamTransport for FakeUpstream {
     }
 
     async fn call_tool(&self, _original_name: &str, _arguments: Value) -> Result<Value> {
+        *self.calls.lock().await += 1;
         Ok(json!({"content": [{"type": "text", "text": "ok"}]}))
     }
 }
@@ -50,6 +55,7 @@ fn test_app(router: ToolRouter) -> axum::Router {
     app(
         Arc::new(RwLock::new(router)),
         ClientSessions::new(),
+        None,
         None,
     )
 }
@@ -72,6 +78,7 @@ async fn initialize_returns_session_id_header() {
     let response = app(
         Arc::new(RwLock::new(router)),
         sessions.clone(),
+        None,
         None,
     )
         .oneshot(rpc(
@@ -119,6 +126,7 @@ async fn tools_call_records_stats_row() {
         Arc::new(RwLock::new(router.clone())),
         sessions.clone(),
         Some(stats.clone()),
+        None,
     )
         .oneshot(rpc(
             "initialize",
@@ -142,6 +150,7 @@ async fn tools_call_records_stats_row() {
         Arc::new(RwLock::new(router)),
         sessions,
         Some(stats),
+        None,
     )
         .oneshot(
             Request::builder()
@@ -200,6 +209,88 @@ async fn server_lists_namespaced_tools() {
     let value: Value = serde_json::from_slice(&body).unwrap();
 
     assert_eq!(value["result"]["tools"][0]["name"], "github_search");
+}
+
+#[tokio::test]
+async fn tools_list_hides_disabled_tools() {
+    let mut catalog = ToolCatalog::default();
+    catalog
+        .add_upstream_tools("github", vec![tool("search"), tool("create_issue")])
+        .unwrap();
+    let router = ToolRouter::new(catalog, BTreeMap::new());
+
+    let file = NamedTempFile::new().unwrap();
+    let connection = open_database(file.path()).unwrap();
+    record_known_tools(
+        &connection,
+        "github",
+        vec![
+            ("search".to_string(), tool("github_search")),
+            ("create_issue".to_string(), tool("github_create_issue")),
+        ],
+    )
+    .unwrap();
+    set_tool_disabled(&connection, "github_create_issue", true).unwrap();
+    drop(connection);
+
+    let response = app(
+        Arc::new(RwLock::new(router)),
+        ClientSessions::new(),
+        None,
+        Some(file.path().to_path_buf()),
+    )
+    .oneshot(rpc("tools/list", json!({})))
+    .await
+    .unwrap();
+
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let value: Value = serde_json::from_slice(&body).unwrap();
+    let names: Vec<String> = value["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_string())
+        .collect();
+
+    assert_eq!(names, vec!["github_search".to_string()]);
+}
+
+#[tokio::test]
+async fn tools_call_rejects_disabled_tool_without_calling_upstream() {
+    let fake = Arc::new(FakeUpstream::default());
+    let mut upstreams: BTreeMap<String, BoxedUpstream> = BTreeMap::new();
+    upstreams.insert("github".to_string(), fake.clone());
+
+    let mut catalog = ToolCatalog::default();
+    catalog
+        .add_upstream_tools("github", vec![tool("search")])
+        .unwrap();
+    let router = ToolRouter::new(catalog, upstreams);
+
+    let file = NamedTempFile::new().unwrap();
+    let connection = open_database(file.path()).unwrap();
+    set_tool_disabled(&connection, "github_search", true).unwrap();
+    drop(connection);
+
+    let response = app(
+        Arc::new(RwLock::new(router)),
+        ClientSessions::new(),
+        None,
+        Some(file.path().to_path_buf()),
+    )
+    .oneshot(rpc(
+        "tools/call",
+        json!({"name": "github_search", "arguments": {}}),
+    ))
+    .await
+    .unwrap();
+
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let value: Value = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(value["error"]["code"], -32000);
+    assert_eq!(value["error"]["message"], "tool disabled: github_search");
+    assert_eq!(*fake.calls.lock().await, 0);
 }
 
 #[tokio::test]

@@ -1,4 +1,4 @@
-use std::{sync::mpsc, sync::Arc, time::Instant};
+use std::{collections::BTreeSet, path::PathBuf, sync::mpsc, sync::Arc, time::Instant};
 
 use axum::{
     extract::State,
@@ -7,17 +7,21 @@ use axum::{
     routing::post,
     Json, Router,
 };
+use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 use time::OffsetDateTime;
+use tokio::task;
 use tower_http::cors::CorsLayer;
 use tracing::{debug, warn};
 use tokio::sync::RwLock;
 
 use crate::{
+    error::{McpleaseError, Result},
     mcp::{error, success, JsonRpcRequest, JsonRpcResponse, PROTOCOL_VERSION},
     router::ToolRouter,
     session::ClientSessions,
     stats::{format_called_at, ToolCallEvent},
+    tool_policy::{disabled_tool_names, is_tool_disabled},
 };
 
 const UNKNOWN_CLIENT: &str = "unknown";
@@ -27,12 +31,14 @@ struct AppState {
     router: Arc<RwLock<ToolRouter>>,
     sessions: ClientSessions,
     stats: Option<mpsc::SyncSender<ToolCallEvent>>,
+    storage_path: Option<PathBuf>,
 }
 
 pub fn app(
     router: Arc<RwLock<ToolRouter>>,
     sessions: ClientSessions,
     stats: Option<mpsc::SyncSender<ToolCallEvent>>,
+    storage_path: Option<PathBuf>,
 ) -> Router {
     Router::new()
         .route("/", post(handle_mcp))
@@ -41,6 +47,7 @@ pub fn app(
             router,
             sessions,
             stats,
+            storage_path,
         })
         .layer(CorsLayer::permissive())
 }
@@ -83,11 +90,22 @@ async fn handle_mcp(
             response
         }
         "tools/list" => {
-            let router = state.router.read().await;
+            let tools = {
+                let router = state.router.read().await;
+                router.catalog().list_tools()
+            };
+            let disabled = disabled_names_from_storage(state.storage_path.clone()).await;
+            let tools: Vec<_> = match disabled {
+                Some(disabled) => tools
+                    .into_iter()
+                    .filter(|tool| !disabled.contains(&tool.name))
+                    .collect(),
+                None => tools,
+            };
             json_response(success(
                 id,
                 json!({
-                    "tools": router.catalog().list_tools()
+                    "tools": tools
                 }),
             ))
         }
@@ -103,6 +121,11 @@ async fn handle_mcp(
                 warn!("tools/call missing params.name");
                 return json_response(error(id, -32602, "tools/call requires params.name"));
             };
+
+            if tool_disabled_in_storage(state.storage_path.clone(), name.to_string()).await {
+                warn!(tool = %name, "disabled tool call rejected");
+                return json_response(error(id, -32000, format!("tool disabled: {name}")));
+            }
 
             let client_name = resolve_client_name(&headers, &state.sessions);
             let namespace = tool_namespace(name);
@@ -182,6 +205,56 @@ fn tool_namespace(tool_name: &str) -> String {
         .split_once('_')
         .map(|(namespace, _)| namespace.to_string())
         .unwrap_or_else(|| UNKNOWN_CLIENT.to_string())
+}
+
+async fn disabled_names_from_storage(storage_path: Option<PathBuf>) -> Option<BTreeSet<String>> {
+    let path = storage_path?;
+    match task::spawn_blocking(move || {
+        let connection = readonly_connection(path)?;
+        disabled_tool_names(&connection)
+    })
+    .await
+    {
+        Ok(Ok(names)) => Some(names),
+        Ok(Err(error)) => {
+            warn!(%error, "failed to read disabled tools");
+            None
+        }
+        Err(error) => {
+            warn!(%error, "disabled tools read task failed");
+            None
+        }
+    }
+}
+
+async fn tool_disabled_in_storage(storage_path: Option<PathBuf>, tool_name: String) -> bool {
+    let Some(path) = storage_path else {
+        return false;
+    };
+    match task::spawn_blocking(move || {
+        let connection = readonly_connection(path)?;
+        is_tool_disabled(&connection, &tool_name)
+    })
+    .await
+    {
+        Ok(Ok(disabled)) => disabled,
+        Ok(Err(error)) => {
+            warn!(%error, "failed to check disabled tool");
+            false
+        }
+        Err(error) => {
+            warn!(%error, "disabled tool check task failed");
+            false
+        }
+    }
+}
+
+fn readonly_connection(path: PathBuf) -> Result<Connection> {
+    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|source| {
+        McpleaseError::StorageQuery {
+            message: source.to_string(),
+        }
+    })
 }
 
 fn record_tool_call(

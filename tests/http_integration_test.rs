@@ -95,6 +95,7 @@ async fn mcplease_discovers_and_calls_fake_http_upstream() {
         Arc::new(RwLock::new(router)),
         ClientSessions::new(),
         None,
+        None,
     )
         .oneshot(rpc("tools/list", json!({})))
         .await
