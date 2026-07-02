@@ -21,6 +21,8 @@ use std::io::Stdout;
 use crate::{
     config::{load_or_create_config, set_upstream_enabled, UpstreamConfig},
     error::{McpleaseError, Result},
+    storage::open_database,
+    tool_policy::{list_tool_rows, set_tool_disabled},
 };
 
 struct UpstreamRow {
@@ -29,16 +31,34 @@ struct UpstreamRow {
     enabled: bool,
 }
 
-struct TuiApp {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Upstreams,
+    Tools,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolRowView {
+    pub exposed_name: String,
+    pub namespace: String,
+    pub disabled: bool,
+}
+
+pub struct TuiApp {
     config_path: PathBuf,
+    storage_path: PathBuf,
     rows: Vec<UpstreamRow>,
+    tool_rows: Vec<ToolRowView>,
     list_state: ListState,
+    tool_list_state: ListState,
+    screen: Screen,
     status: String,
 }
 
 impl TuiApp {
-    fn new(config_path: PathBuf) -> Result<Self> {
+    pub fn new(config_path: PathBuf) -> Result<Self> {
         let config = load_or_create_config(&config_path)?;
+        let storage_path = config.storage.path.clone();
         let rows: Vec<UpstreamRow> = config
             .upstreams
             .into_iter()
@@ -57,12 +77,33 @@ impl TuiApp {
             list_state.select(Some(0));
         }
 
+        let tool_rows = load_tool_rows(&storage_path)?;
+        let mut tool_list_state = ListState::default();
+        if !tool_rows.is_empty() {
+            tool_list_state.select(Some(0));
+        }
+
         Ok(Self {
             config_path,
+            storage_path,
             rows,
+            tool_rows,
             list_state,
+            tool_list_state,
+            screen: Screen::Upstreams,
             status: String::new(),
         })
+    }
+
+    pub fn screen(&self) -> Screen {
+        self.screen
+    }
+
+    pub fn next_screen(&mut self) {
+        self.screen = match self.screen {
+            Screen::Upstreams => Screen::Tools,
+            Screen::Tools => Screen::Upstreams,
+        };
     }
 
     fn selected_index(&self) -> Option<usize> {
@@ -84,7 +125,14 @@ impl TuiApp {
         self.list_state.select(Some(next));
     }
 
-    fn toggle_selected(&mut self) -> Result<()> {
+    pub fn toggle_selected(&mut self) -> Result<()> {
+        match self.screen {
+            Screen::Upstreams => self.toggle_selected_upstream(),
+            Screen::Tools => self.toggle_selected_tool(),
+        }
+    }
+
+    fn toggle_selected_upstream(&mut self) -> Result<()> {
         let Some(index) = self.selected_index() else {
             return Ok(());
         };
@@ -100,6 +148,41 @@ impl TuiApp {
         );
         Ok(())
     }
+
+    fn selected_tool_index(&self) -> Option<usize> {
+        self.tool_list_state.selected()
+    }
+
+    fn toggle_selected_tool(&mut self) -> Result<()> {
+        let Some(index) = self.selected_tool_index() else {
+            return Ok(());
+        };
+
+        let row = &mut self.tool_rows[index];
+        let next = !row.disabled;
+        let connection = open_database(&self.storage_path)?;
+        set_tool_disabled(&connection, &row.exposed_name, next)?;
+        row.disabled = next;
+        self.status = format!(
+            "{} {}",
+            row.exposed_name,
+            if next { "disabled" } else { "enabled" }
+        );
+        Ok(())
+    }
+}
+
+fn load_tool_rows(storage_path: &Path) -> Result<Vec<ToolRowView>> {
+    let connection = open_database(storage_path)?;
+    list_tool_rows(&connection).map(|rows| {
+        rows.into_iter()
+            .map(|row| ToolRowView {
+                exposed_name: row.exposed_name,
+                namespace: row.namespace,
+                disabled: row.disabled,
+            })
+            .collect()
+    })
 }
 
 pub fn run(config_path: &Path) -> Result<()> {
