@@ -47,6 +47,9 @@ impl UpstreamTransport for ShutdownCountingUpstream {
     }
 }
 
+// Reload start uses registry::discover_upstream, so known-tool recording is covered
+// by registry_test::discovery_records_known_tools_for_tui. This test keeps the
+// complementary stop path covered without requiring a real upstream server.
 #[tokio::test]
 async fn apply_reload_stops_disabled_upstream() {
     let temp = tempfile::tempdir().unwrap();
