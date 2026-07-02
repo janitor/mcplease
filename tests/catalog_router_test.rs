@@ -104,6 +104,34 @@ fn catalog_rewrites_intra_upstream_tool_references_in_description() {
 }
 
 #[test]
+fn expose_upstream_tools_returns_original_and_rewritten_exposed_tools() {
+    let exposed = mcplease::catalog::expose_upstream_tools(
+        "tablepro",
+        vec![
+            Tool {
+                name: "list_connections".to_string(),
+                description: Some("Use query after list_connections.".to_string()),
+                input_schema: json!({"type": "object"}),
+            },
+            Tool {
+                name: "query".to_string(),
+                description: Some("Run query.".to_string()),
+                input_schema: json!({"type": "object"}),
+            },
+        ],
+    );
+
+    assert_eq!(exposed[0].0, "list_connections");
+    assert_eq!(exposed[0].1.name, "tablepro_list_connections");
+    assert_eq!(
+        exposed[0].1.description.as_deref(),
+        Some("Use tablepro_query after tablepro_list_connections.")
+    );
+    assert_eq!(exposed[1].0, "query");
+    assert_eq!(exposed[1].1.name, "tablepro_query");
+}
+
+#[test]
 fn catalog_namespaces_tools_and_preserves_original_name() {
     let mut catalog = ToolCatalog::default();
     catalog

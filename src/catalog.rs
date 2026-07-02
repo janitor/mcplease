@@ -43,14 +43,14 @@ pub struct ToolCatalog {
     mappings: BTreeMap<String, ToolMapping>,
 }
 
-impl ToolCatalog {
-    pub fn add_upstream_tools(&mut self, namespace: &str, tools: Vec<Tool>) -> Result<()> {
-        let original_names: Vec<String> = tools.iter().map(|tool| tool.name.clone()).collect();
+pub fn expose_upstream_tools(namespace: &str, tools: Vec<Tool>) -> Vec<(String, Tool)> {
+    let original_names: Vec<String> = tools.iter().map(|tool| tool.name.clone()).collect();
 
-        for mut tool in tools {
+    tools
+        .into_iter()
+        .map(|mut tool| {
             let original_name = tool.name.clone();
-            let exposed_name = format!("{namespace}_{original_name}");
-            tool.name = exposed_name.clone();
+            tool.name = format!("{namespace}_{original_name}");
 
             if let Some(description) = tool.description.take() {
                 tool.description = Some(rewrite_tool_references(
@@ -60,6 +60,15 @@ impl ToolCatalog {
                 ));
             }
 
+            (original_name, tool)
+        })
+        .collect()
+}
+
+impl ToolCatalog {
+    pub fn add_upstream_tools(&mut self, namespace: &str, tools: Vec<Tool>) -> Result<()> {
+        for (original_name, tool) in expose_upstream_tools(namespace, tools) {
+            let exposed_name = tool.name.clone();
             self.exposed.insert(exposed_name.clone(), tool);
             self.mappings.insert(
                 exposed_name,
