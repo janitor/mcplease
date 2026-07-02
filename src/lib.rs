@@ -14,5 +14,6 @@ pub mod server;
 pub mod session;
 pub mod stats;
 pub mod storage;
+pub mod tool_policy;
 pub mod tui;
 pub mod upstream;
