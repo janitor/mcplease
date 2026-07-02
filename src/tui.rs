@@ -111,18 +111,12 @@ impl TuiApp {
     }
 
     fn move_selection(&mut self, delta: isize) {
-        if self.rows.is_empty() {
-            return;
+        match self.screen {
+            Screen::Upstreams => move_list_selection(&mut self.list_state, self.rows.len(), delta),
+            Screen::Tools => {
+                move_list_selection(&mut self.tool_list_state, self.tool_rows.len(), delta)
+            }
         }
-
-        let current = self.selected_index().unwrap_or(0);
-        let len = self.rows.len();
-        let next = if delta.is_negative() {
-            current.saturating_sub(delta.unsigned_abs())
-        } else {
-            (current + delta as usize).min(len - 1)
-        };
-        self.list_state.select(Some(next));
     }
 
     pub fn toggle_selected(&mut self) -> Result<()> {
@@ -209,7 +203,9 @@ fn restore_terminal(mut terminal: Terminal<CrosstermBackend<Stdout>>) -> Result<
 
 fn run_loop(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut TuiApp) -> Result<()> {
     loop {
-        terminal.draw(|frame| draw(frame, app)).map_err(tui_io_error)?;
+        terminal
+            .draw(|frame| draw(frame, app))
+            .map_err(tui_io_error)?;
 
         if let Event::Key(key) = event::read().map_err(tui_io_error)? {
             if key.kind != KeyEventKind::Press {
@@ -218,6 +214,7 @@ fn run_loop(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut TuiApp)
 
             match key.code {
                 KeyCode::Char('q') | KeyCode::Esc => break,
+                KeyCode::Tab => app.next_screen(),
                 KeyCode::Char('j') | KeyCode::Down => app.move_selection(1),
                 KeyCode::Char('k') | KeyCode::Up => app.move_selection(-1),
                 KeyCode::Char(' ') | KeyCode::Enter => app.toggle_selected()?,
@@ -228,6 +225,20 @@ fn run_loop(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut TuiApp)
     }
 
     Ok(())
+}
+
+fn move_list_selection(state: &mut ListState, len: usize, delta: isize) {
+    if len == 0 {
+        return;
+    }
+
+    let current = state.selected().unwrap_or(0);
+    let next = if delta.is_negative() {
+        current.saturating_sub(delta.unsigned_abs())
+    } else {
+        (current + delta as usize).min(len - 1)
+    };
+    state.select(Some(next));
 }
 
 fn draw(frame: &mut Frame, app: &mut TuiApp) {
@@ -241,6 +252,13 @@ fn draw(frame: &mut Frame, app: &mut TuiApp) {
 }
 
 fn draw_list(frame: &mut Frame, app: &mut TuiApp, area: Rect) {
+    match app.screen {
+        Screen::Upstreams => draw_upstream_list(frame, app, area),
+        Screen::Tools => draw_tool_list(frame, app, area),
+    }
+}
+
+fn draw_upstream_list(frame: &mut Frame, app: &mut TuiApp, area: Rect) {
     let items: Vec<ListItem> = app
         .rows
         .iter()
@@ -248,7 +266,10 @@ fn draw_list(frame: &mut Frame, app: &mut TuiApp, area: Rect) {
             let checkbox = if row.enabled { "[x]" } else { "[ ]" };
             let line = Line::from(vec![
                 Span::raw(format!("{checkbox} ")),
-                Span::styled(&row.namespace, Style::default().add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    &row.namespace,
+                    Style::default().add_modifier(Modifier::BOLD),
+                ),
                 Span::raw(format!("  {}", row.transport)),
             ]);
             ListItem::new(line)
@@ -257,11 +278,7 @@ fn draw_list(frame: &mut Frame, app: &mut TuiApp, area: Rect) {
 
     let title = format!(" mcplease — {} ", app.config_path.display());
     let list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(title),
-        )
+        .block(Block::default().borders(Borders::ALL).title(title))
         .highlight_style(
             Style::default()
                 .bg(Color::Blue)
@@ -273,10 +290,48 @@ fn draw_list(frame: &mut Frame, app: &mut TuiApp, area: Rect) {
     frame.render_stateful_widget(list, area, &mut app.list_state);
 }
 
+fn draw_tool_list(frame: &mut Frame, app: &mut TuiApp, area: Rect) {
+    let items: Vec<ListItem> = app
+        .tool_rows
+        .iter()
+        .map(|row| {
+            let checkbox = if row.disabled { "[ ]" } else { "[x]" };
+            let line = Line::from(vec![
+                Span::raw(format!("{checkbox} ")),
+                Span::styled(
+                    &row.exposed_name,
+                    Style::default().add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(format!("  {}", row.namespace)),
+            ]);
+            ListItem::new(line)
+        })
+        .collect();
+
+    let title = format!(" mcplease tools — {} ", app.config_path.display());
+    let list = List::new(items)
+        .block(Block::default().borders(Borders::ALL).title(title))
+        .highlight_style(
+            Style::default()
+                .bg(Color::Blue)
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        )
+        .highlight_symbol("▸ ");
+
+    frame.render_stateful_widget(list, area, &mut app.tool_list_state);
+}
+
 fn draw_footer(frame: &mut Frame, app: &TuiApp, area: Rect) {
-    let help = "j/k ↑↓: move  space/enter: toggle  q: quit";
-    let text = if app.status.is_empty() {
-        help.to_string()
+    let screen = match app.screen {
+        Screen::Upstreams => "upstreams",
+        Screen::Tools => "tools",
+    };
+    let help = format!("tab: screen ({screen})  j/k ↑↓: move  space/enter: toggle  q: quit");
+    let text = if app.screen == Screen::Tools && app.tool_rows.is_empty() && app.status.is_empty() {
+        "tab: screen (tools)  q: quit  |  no tools discovered yet".to_string()
+    } else if app.status.is_empty() {
+        help
     } else {
         format!("{help}  |  {}", app.status)
     };
