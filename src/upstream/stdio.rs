@@ -195,6 +195,11 @@ impl StdioUpstream {
         })?;
         Ok(result.tools)
     }
+
+    async fn restart_session(&self) -> Result<()> {
+        self.shutdown().await?;
+        self.complete_handshake().await
+    }
 }
 
 async fn write_json_line(namespace: &str, stdin: &mut ChildStdin, value: &Value) -> Result<()> {
@@ -320,14 +325,36 @@ impl UpstreamTransport for StdioUpstream {
     }
 
     async fn call_tool(&self, original_name: &str, arguments: Value) -> Result<Value> {
-        self.request(
-            "tools/call",
-            json!({
-                "name": original_name,
-                "arguments": arguments
-            }),
-        )
-        .await
+        let first_attempt = self
+            .request(
+                "tools/call",
+                json!({
+                    "name": original_name,
+                    "arguments": arguments.clone()
+                }),
+            )
+            .await;
+
+        if let Err(McpleaseError::UpstreamJsonRpc { namespace, message }) = &first_attempt {
+            if message.contains("Session not found") {
+                debug!(
+                    namespace = %namespace,
+                    "stdio upstream session disappeared, restarting and retrying tool call"
+                );
+                self.restart_session().await?;
+                return self
+                    .request(
+                        "tools/call",
+                        json!({
+                            "name": original_name,
+                            "arguments": arguments
+                        }),
+                    )
+                    .await;
+            }
+        }
+
+        first_attempt
     }
 
     async fn shutdown(&self) -> Result<()> {

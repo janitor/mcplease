@@ -129,6 +129,48 @@ for line in sys.stdin:
             }), flush=True)
 "#;
 
+const EXPIRES_SESSION_ON_FIRST_TOOL_CALL: &str = r#"#!/usr/bin/env python3
+import json
+import os
+import sys
+
+marker = os.environ["SESSION_NOT_FOUND_MARKER"]
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+
+    if method == "initialize" and req_id is not None:
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "serverInfo": {"name": "fake", "version": "0.1.0"},
+            },
+        }), flush=True)
+    elif method == "tools/call" and req_id is not None:
+        if not os.path.exists(marker):
+            open(marker, "w").close()
+            print(json.dumps({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {
+                    "code": -32000,
+                    "message": "Session not found",
+                },
+            }), flush=True)
+            sys.exit(0)
+
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {"content": [{"type": "text", "text": "ok-after-restart"}]},
+        }), flush=True)
+"#;
+
 fn write_fake_server(script: &str) -> (TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fake_mcp.py");
@@ -202,4 +244,29 @@ async fn stdio_upstream_retries_tools_list_when_session_not_ready_yet() {
     upstream.initialize().await.unwrap();
     let tools = upstream.list_tools().await.unwrap();
     assert_eq!(tools[0].name, "search");
+}
+
+#[tokio::test]
+async fn stdio_upstream_restarts_and_retries_when_session_disappears() {
+    let (_dir, script) = write_fake_server(EXPIRES_SESSION_ON_FIRST_TOOL_CALL);
+    let marker_dir = tempfile::tempdir().unwrap();
+    let marker_path = marker_dir.path().join("session-expired");
+
+    let upstream = StdioUpstream::new(
+        "fake",
+        script.to_string_lossy().to_string(),
+        vec![],
+        BTreeMap::from([(
+            "SESSION_NOT_FOUND_MARKER".to_string(),
+            marker_path.to_string_lossy().to_string(),
+        )]),
+    );
+
+    upstream.initialize().await.unwrap();
+    let result = upstream
+        .call_tool("search", json!({"query": "rust"}))
+        .await
+        .unwrap();
+
+    assert_eq!(result["content"][0]["text"], "ok-after-restart");
 }
