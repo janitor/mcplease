@@ -70,6 +70,7 @@ pub struct DatabaseOAuthTokenProvider {
 }
 
 const OAUTH_REFRESH_SKEW_SECONDS: i64 = 60;
+const OAUTH_HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub fn protected_resource_metadata_url(upstream_url: &Url) -> Url {
     let mut metadata_url = upstream_url.clone();
@@ -257,14 +258,8 @@ async fn fetch_protected_resource_metadata(
     upstream_url: &Url,
 ) -> Result<ProtectedResourceMetadata> {
     let metadata_url = protected_resource_metadata_url(upstream_url);
-    client
-        .get(metadata_url)
-        .send()
-        .await
-        .map_err(|source| McpleaseError::UpstreamHttp {
-            namespace: "oauth".to_string(),
-            source,
-        })?
+    send_oauth_request(client.get(metadata_url))
+        .await?
         .error_for_status()
         .map_err(|source| McpleaseError::UpstreamHttp {
             namespace: "oauth".to_string(),
@@ -283,14 +278,8 @@ async fn fetch_authorization_server_metadata(
     authorization_server: &Url,
 ) -> Result<AuthorizationServerMetadata> {
     let metadata_url = authorization_server_metadata_url(authorization_server);
-    client
-        .get(metadata_url)
-        .send()
-        .await
-        .map_err(|source| McpleaseError::UpstreamHttp {
-            namespace: "oauth".to_string(),
-            source,
-        })?
+    send_oauth_request(client.get(metadata_url))
+        .await?
         .error_for_status()
         .map_err(|source| McpleaseError::UpstreamHttp {
             namespace: "oauth".to_string(),
@@ -309,7 +298,7 @@ async fn register_client(
     registration_endpoint: &Url,
     redirect_uri: &str,
 ) -> Result<ClientRegistrationResponse> {
-    client
+    let request = client
         .post(registration_endpoint.clone())
         .json(&ClientRegistrationRequest {
             client_name: "mcplease",
@@ -317,13 +306,9 @@ async fn register_client(
             grant_types: ["authorization_code", "refresh_token"],
             response_types: ["code"],
             token_endpoint_auth_method: "none",
-        })
-        .send()
-        .await
-        .map_err(|source| McpleaseError::UpstreamHttp {
-            namespace: "oauth".to_string(),
-            source,
-        })?
+        });
+    send_oauth_request(request)
+        .await?
         .error_for_status()
         .map_err(|source| McpleaseError::UpstreamHttp {
             namespace: "oauth".to_string(),
@@ -402,15 +387,8 @@ async fn exchange_code(
         params.push(("client_secret", client_secret));
     }
 
-    client
-        .post(exchange.token_endpoint.clone())
-        .form(&params)
-        .send()
-        .await
-        .map_err(|source| McpleaseError::UpstreamHttp {
-            namespace: "oauth".to_string(),
-            source,
-        })?
+    send_oauth_request(client.post(exchange.token_endpoint.clone()).form(&params))
+        .await?
         .error_for_status()
         .map_err(|source| McpleaseError::UpstreamHttp {
             namespace: "oauth".to_string(),
@@ -442,15 +420,8 @@ async fn refresh_access_token(
         params.push(("client_secret", client_secret));
     }
 
-    client
-        .post(token_endpoint.clone())
-        .form(&params)
-        .send()
-        .await
-        .map_err(|source| McpleaseError::UpstreamHttp {
-            namespace: "oauth".to_string(),
-            source,
-        })?
+    send_oauth_request(client.post(token_endpoint.clone()).form(&params))
+        .await?
         .error_for_status()
         .map_err(|source| McpleaseError::UpstreamHttp {
             namespace: "oauth".to_string(),
@@ -462,6 +433,20 @@ async fn refresh_access_token(
             namespace: "oauth".to_string(),
             source,
         })
+}
+
+async fn send_oauth_request(request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+    match tokio::time::timeout(OAUTH_HTTP_TIMEOUT, request.send()).await {
+        Ok(Ok(response)) => Ok(response),
+        Ok(Err(source)) => Err(McpleaseError::UpstreamHttp {
+            namespace: "oauth".to_string(),
+            source,
+        }),
+        Err(_) => Err(McpleaseError::InvalidConfig(format!(
+            "OAuth HTTP request timed out after {}ms",
+            OAUTH_HTTP_TIMEOUT.as_millis()
+        ))),
+    }
 }
 
 type OAuthCallbackResult = std::result::Result<String, String>;

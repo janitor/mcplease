@@ -75,10 +75,20 @@ impl HttpUpstream {
         }
     }
 
-    fn request_headers(&self) -> Result<HeaderMap> {
+    async fn request_headers(&self) -> Result<HeaderMap> {
         let mut headers = self.headers.clone();
-        if let Some(provider) = &self.bearer_token_provider {
-            if let Some(token) = provider.bearer_token(&self.namespace, self.url.as_str())? {
+        if let Some(provider) = self.bearer_token_provider.clone() {
+            let namespace = self.namespace.clone();
+            let resource_uri = self.url.to_string();
+            let token = tokio::task::spawn_blocking(move || {
+                provider.bearer_token(&namespace, &resource_uri)
+            })
+            .await
+            .map_err(|source| {
+                McpleaseError::InvalidConfig(format!("OAuth token task failed: {source}"))
+            })??;
+
+            if let Some(token) = token {
                 let value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|error| {
                     McpleaseError::InvalidConfig(format!(
                         "invalid OAuth access token for {}: {error}",
@@ -114,7 +124,7 @@ impl HttpUpstream {
         let mut request = self
             .client
             .post(self.url.clone())
-            .headers(self.request_headers()?)
+            .headers(self.request_headers().await?)
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json, text/event-stream")
             .header("MCP-Protocol-Version", PROTOCOL_VERSION)
@@ -202,7 +212,7 @@ impl HttpUpstream {
         let mut request = self
             .client
             .post(self.url.clone())
-            .headers(self.request_headers()?)
+            .headers(self.request_headers().await?)
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json, text/event-stream")
             .header("MCP-Protocol-Version", PROTOCOL_VERSION)
@@ -354,7 +364,7 @@ impl UpstreamTransport for HttpUpstream {
         let request = self
             .client
             .delete(self.url.clone())
-            .headers(self.request_headers()?)
+            .headers(self.request_headers().await?)
             .header("Mcp-Session-Id", session_id)
             .header("MCP-Protocol-Version", PROTOCOL_VERSION);
 

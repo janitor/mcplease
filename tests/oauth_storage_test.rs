@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use mcplease::{
     oauth::{
         authorization_server_metadata_url, format_oauth_timestamp, pkce_s256_challenge,
@@ -186,6 +188,55 @@ async fn database_provider_refreshes_expired_token_before_returning_bearer() {
         .unwrap();
     assert_eq!(loaded.access_token, "access-2");
     assert_eq!(loaded.refresh_token.as_deref(), Some("refresh-2"));
+}
+
+#[tokio::test]
+async fn database_provider_refresh_times_out_slow_authorization_metadata() {
+    let auth_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/.well-known/oauth-authorization-server"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(35))
+                .set_body_json(serde_json::json!({
+                    "authorization_endpoint": format!("{}/oauth/authorize", auth_server.uri()),
+                    "token_endpoint": format!("{}/oauth/token", auth_server.uri())
+                })),
+        )
+        .expect(1)
+        .mount(&auth_server)
+        .await;
+
+    let file = NamedTempFile::new().unwrap();
+    let store = OAuthTokenStore::new(open_database(file.path()).unwrap());
+    store
+        .save_client(&OAuthClient {
+            authorization_server: auth_server.uri(),
+            client_id: "client-1".to_string(),
+            client_secret: None,
+        })
+        .unwrap();
+    store
+        .save(&OAuthToken {
+            namespace: "gitlab".to_string(),
+            resource_uri: "https://gitlab.example.com/api/v4/mcp".to_string(),
+            authorization_server: auth_server.uri(),
+            access_token: "access-1".to_string(),
+            refresh_token: Some("refresh-1".to_string()),
+            token_type: "Bearer".to_string(),
+            scope: Some("mcp".to_string()),
+            expires_at: Some("2026-07-01T00:00:00Z".to_string()),
+        })
+        .unwrap();
+
+    let provider = DatabaseOAuthTokenProvider::new(file.path().to_path_buf());
+    let started = Instant::now();
+    let error = provider
+        .bearer_token("gitlab", "https://gitlab.example.com/api/v4/mcp")
+        .unwrap_err();
+
+    assert!(started.elapsed() < Duration::from_secs(31));
+    assert!(error.to_string().contains("timed out"));
 }
 
 #[test]
