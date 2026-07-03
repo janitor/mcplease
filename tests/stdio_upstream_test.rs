@@ -270,3 +270,19 @@ async fn stdio_upstream_restarts_and_retries_when_session_disappears() {
 
     assert_eq!(result["content"][0]["text"], "ok-after-restart");
 }
+
+#[tokio::test]
+async fn stdio_upstream_read_times_out_when_process_never_replies() {
+    let upstream = StdioUpstream::new(
+        "hang",
+        "sh".to_string(),
+        vec!["-c".to_string(), "while read line; do :; done".to_string()],
+        BTreeMap::new(),
+    );
+
+    let started = std::time::Instant::now();
+    let error = upstream.initialize().await.unwrap_err();
+
+    assert!(started.elapsed() < std::time::Duration::from_secs(11));
+    assert!(error.to_string().contains("timed out"));
+}

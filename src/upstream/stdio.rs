@@ -17,6 +17,7 @@ use crate::{
 };
 
 const STDIO_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+const STDIO_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const STDIO_INIT_RETRY_DELAY: Duration = Duration::from_millis(100);
 const STDIO_INIT_MAX_ATTEMPTS: usize = 5;
 
@@ -235,14 +236,24 @@ async fn read_response(
 
     loop {
         line.clear();
-        let bytes =
-            stdout
-                .read_line(&mut line)
-                .await
-                .map_err(|source| McpleaseError::UpstreamStdio {
+        let bytes = match timeout(STDIO_REQUEST_TIMEOUT, stdout.read_line(&mut line)).await {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(source)) => {
+                return Err(McpleaseError::UpstreamStdio {
                     namespace: namespace.to_string(),
                     message: format!("failed to read stdout: {source}"),
-                })?;
+                });
+            }
+            Err(_) => {
+                return Err(McpleaseError::UpstreamStdio {
+                    namespace: namespace.to_string(),
+                    message: format!(
+                        "stdio request timed out waiting for response id {expected_id} after {}ms",
+                        STDIO_REQUEST_TIMEOUT.as_millis()
+                    ),
+                });
+            }
+        };
 
         if bytes == 0 {
             return Err(McpleaseError::UpstreamStdio {
