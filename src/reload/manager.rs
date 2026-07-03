@@ -71,8 +71,7 @@ impl UpstreamManager {
         for action in actions {
             match action {
                 UpstreamAction::Stop(namespace) => {
-                    let mut router = self.router.write().await;
-                    router.remove_upstream(&namespace).await;
+                    self.stop_upstream(&namespace).await;
                     report.stopped.push(namespace);
                 }
                 UpstreamAction::Start(namespace) => {
@@ -80,10 +79,7 @@ impl UpstreamManager {
                         .await;
                 }
                 UpstreamAction::Restart(namespace) => {
-                    {
-                        let mut router = self.router.write().await;
-                        router.remove_upstream(&namespace).await;
-                    }
+                    self.stop_upstream(&namespace).await;
                     self.start_upstream(&new_config, &namespace, storage_path.clone(), &mut report)
                         .await;
                     if let Some(pos) = report.started.iter().position(|name| name == &namespace) {
@@ -96,6 +92,19 @@ impl UpstreamManager {
 
         self.applied_config = new_config;
         Ok(report)
+    }
+
+    async fn stop_upstream(&self, namespace: &str) {
+        let upstream = {
+            let mut router = self.router.write().await;
+            router.take_upstream(namespace)
+        };
+
+        if let Some(upstream) = upstream {
+            if let Err(error) = upstream.shutdown().await {
+                warn!(%namespace, error = %error, "upstream shutdown failed during reload");
+            }
+        }
     }
 
     async fn start_upstream(

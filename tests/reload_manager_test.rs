@@ -4,6 +4,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         Arc,
     },
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -17,7 +18,7 @@ use mcplease::{
     upstream::{BoxedUpstream, UpstreamTransport},
 };
 use serde_json::{json, Value};
-use tokio::sync::RwLock;
+use tokio::sync::{oneshot, Mutex, RwLock};
 
 struct ShutdownCountingUpstream {
     shutdown_calls: Arc<AtomicUsize>,
@@ -43,6 +44,40 @@ impl UpstreamTransport for ShutdownCountingUpstream {
 
     async fn shutdown(&self) -> Result<()> {
         self.shutdown_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+struct DelayedShutdownUpstream {
+    entered_shutdown: Mutex<Option<oneshot::Sender<()>>>,
+    release_shutdown: Mutex<Option<oneshot::Receiver<()>>>,
+}
+
+#[async_trait]
+impl UpstreamTransport for DelayedShutdownUpstream {
+    async fn initialize(&self) -> Result<()> {
+        Ok(())
+    }
+
+    async fn list_tools(&self) -> Result<Vec<Tool>> {
+        Ok(vec![Tool {
+            name: "search".into(),
+            description: None,
+            input_schema: json!({"type": "object"}),
+        }])
+    }
+
+    async fn call_tool(&self, _original_name: &str, _arguments: Value) -> Result<Value> {
+        Ok(json!({}))
+    }
+
+    async fn shutdown(&self) -> Result<()> {
+        if let Some(sender) = self.entered_shutdown.lock().await.take() {
+            let _ = sender.send(());
+        }
+        if let Some(receiver) = self.release_shutdown.lock().await.take() {
+            let _ = receiver.await;
+        }
         Ok(())
     }
 }
@@ -94,6 +129,63 @@ upstreams:
     assert_eq!(report.stopped, vec!["github"]);
     assert!(router.read().await.active_namespaces().is_empty());
     assert_eq!(shutdown_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn apply_reload_releases_router_lock_while_stopping_upstream() {
+    let temp = tempfile::tempdir().unwrap();
+    let config_path = temp.path().join("config.yaml");
+    let yaml = r#"
+version: 1
+server:
+  listen: 127.0.0.1:7331
+upstreams:
+  github:
+    transport: http
+    url: http://127.0.0.1:3101/mcp
+"#;
+    std::fs::write(&config_path, yaml).unwrap();
+
+    let config = load_config(&config_path).unwrap();
+    let (entered_tx, entered_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    let upstream: BoxedUpstream = Arc::new(DelayedShutdownUpstream {
+        entered_shutdown: Mutex::new(Some(entered_tx)),
+        release_shutdown: Mutex::new(Some(release_rx)),
+    });
+    let mut catalog = ToolCatalog::default();
+    catalog
+        .add_upstream_tools(
+            "github",
+            vec![Tool {
+                name: "search".into(),
+                description: None,
+                input_schema: json!({"type": "object"}),
+            }],
+        )
+        .unwrap();
+    let router = Arc::new(RwLock::new(ToolRouter::new(
+        catalog,
+        BTreeMap::from([("github".to_string(), upstream)]),
+    )));
+    let mut manager = UpstreamManager::new(router.clone(), config_path.clone(), config);
+
+    set_upstream_enabled(&config_path, "github", false).unwrap();
+
+    let reload = tokio::spawn(async move { manager.apply_reload().await.unwrap() });
+    entered_rx.await.unwrap();
+
+    let read_guard = tokio::time::timeout(Duration::from_millis(100), router.read()).await;
+    assert!(
+        read_guard.is_ok(),
+        "router read lock should be available while upstream shutdown is pending"
+    );
+    drop(read_guard);
+
+    release_tx.send(()).unwrap();
+    let report = reload.await.unwrap();
+
+    assert_eq!(report.stopped, vec!["github"]);
 }
 
 #[tokio::test]

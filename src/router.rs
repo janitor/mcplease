@@ -42,13 +42,21 @@ impl ToolRouter {
         self.upstreams.insert(namespace, upstream);
     }
 
+    pub fn take_upstream(&mut self, namespace: &str) -> Option<BoxedUpstream> {
+        let upstream = self.upstreams.remove(namespace);
+        self.catalog.remove_upstream(namespace);
+        upstream
+    }
+
     pub async fn remove_upstream(&mut self, namespace: &str) -> usize {
-        if let Some(upstream) = self.upstreams.remove(namespace) {
+        let upstream = self.upstreams.remove(namespace);
+        let removed_count = self.catalog.remove_upstream(namespace);
+        if let Some(upstream) = upstream {
             if let Err(error) = upstream.shutdown().await {
                 warn!(%namespace, error = %error, "upstream shutdown failed during reload");
             }
         }
-        self.catalog.remove_upstream(namespace)
+        removed_count
     }
 
     pub fn call_target(&self, exposed_name: &str) -> Result<ToolCallTarget> {
