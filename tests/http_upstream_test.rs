@@ -279,6 +279,39 @@ async fn http_upstream_shutdown_without_session_is_noop() {
 }
 
 #[tokio::test]
+async fn http_upstream_request_times_out_slow_response() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(35))
+                .set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {}
+                })),
+        )
+        .mount(&server)
+        .await;
+
+    let upstream = HttpUpstream::new(
+        "slow",
+        format!("{}/mcp", server.uri()).parse().unwrap(),
+        BTreeMap::new(),
+    );
+
+    let started = std::time::Instant::now();
+    let error = upstream.initialize().await.unwrap_err();
+
+    assert!(started.elapsed() < Duration::from_secs(31));
+    assert!(
+        error.to_string().contains("timed out")
+            || error.to_string().contains("operation timed out")
+    );
+}
+
+#[tokio::test]
 async fn http_upstream_shutdown_times_out_delayed_delete() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

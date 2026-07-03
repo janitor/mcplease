@@ -19,6 +19,7 @@ use crate::{
 };
 
 const HTTP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
+const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct HttpUpstream {
     namespace: String,
@@ -123,13 +124,7 @@ impl HttpUpstream {
             request = request.header("Mcp-Session-Id", session_id);
         }
 
-        let response = request
-            .send()
-            .await
-            .map_err(|source| McpleaseError::UpstreamHttp {
-                namespace: self.namespace.clone(),
-                source,
-            })?;
+        let response = send_with_timeout(&self.namespace, request).await?;
 
         if let Some(session_id) = response.headers().get("mcp-session-id").cloned() {
             *self.session_id.lock().await = Some(session_id);
@@ -217,13 +212,7 @@ impl HttpUpstream {
             request = request.header("Mcp-Session-Id", session_id);
         }
 
-        let response = request
-            .send()
-            .await
-            .map_err(|source| McpleaseError::UpstreamHttp {
-                namespace: self.namespace.clone(),
-                source,
-            })?;
+        let response = send_with_timeout(&self.namespace, request).await?;
 
         if let Some(session_id) = response.headers().get("mcp-session-id").cloned() {
             *self.session_id.lock().await = Some(session_id);
@@ -249,6 +238,23 @@ impl HttpUpstream {
             "upstream notification returned unexpected status"
         );
         Ok(())
+    }
+}
+
+async fn send_with_timeout(
+    namespace: &str,
+    request: reqwest::RequestBuilder,
+) -> Result<reqwest::Response> {
+    match timeout(HTTP_REQUEST_TIMEOUT, request.send()).await {
+        Ok(Ok(response)) => Ok(response),
+        Ok(Err(source)) => Err(McpleaseError::UpstreamHttp {
+            namespace: namespace.to_string(),
+            source,
+        }),
+        Err(_) => Err(McpleaseError::InvalidConfig(format!(
+            "http request to upstream {namespace} timed out after {}ms",
+            HTTP_REQUEST_TIMEOUT.as_millis()
+        ))),
     }
 }
 
