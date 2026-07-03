@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use mcplease::config::{load_config_from_str, load_or_create_config, UpstreamConfig};
-use mcplease::config_path::resolve_stats_path;
+use mcplease::config_path::resolve_data_path;
 
 #[test]
 fn valid_config_loads_and_expands_header_env() {
@@ -200,11 +200,11 @@ upstreams: {}
     assert!(config.stats.enabled);
     assert_eq!(
         config.stats.path,
-        resolve_stats_path("~/.config/mcplease/usage.db", &home)
+        resolve_data_path("~/.config/mcplease/usage.db", &home)
     );
     assert_eq!(
         config.storage.path,
-        resolve_stats_path("~/.config/mcplease/mcplease.db", &home)
+        resolve_data_path("~/.config/mcplease/mcplease.db", &home)
     );
 }
 

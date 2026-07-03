@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use mcplease::{
     config::{load_or_create_config, AppConfig, ServerConfig, StatsConfig, StorageConfig},
-    config_path::resolve_stats_path,
+    config_path::resolve_data_path,
     reload::{
         manager::UpstreamManager,
         socket::{reload_socket_path, request_reload, serve},
@@ -18,14 +18,14 @@ fn empty_config() -> AppConfig {
             listen: "127.0.0.1:7331".parse().unwrap(),
         },
         storage: StorageConfig {
-            path: resolve_stats_path(
+            path: resolve_data_path(
                 "~/.config/mcplease/mcplease.db",
                 &std::env::var("HOME").unwrap_or_else(|_| ".".to_string()),
             ),
         },
         stats: StatsConfig {
             enabled: true,
-            path: resolve_stats_path(
+            path: resolve_data_path(
                 "~/.config/mcplease/usage.db",
                 &std::env::var("HOME").unwrap_or_else(|_| ".".to_string()),
             ),

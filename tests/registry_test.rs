@@ -12,7 +12,7 @@ use mcplease::{
     config::{
         AppConfig, HttpUpstreamConfig, ServerConfig, StatsConfig, StorageConfig, UpstreamConfig,
     },
-    config_path::resolve_stats_path,
+    config_path::resolve_data_path,
     error::{McpleaseError, Result},
     mcp::Tool,
     registry::{discover_upstream, discover_with_factory},
@@ -79,7 +79,7 @@ impl UpstreamTransport for FakeUpstream {
 fn test_stats_config() -> StatsConfig {
     StatsConfig {
         enabled: true,
-        path: resolve_stats_path(
+        path: resolve_data_path(
             "~/.config/mcplease/usage.db",
             &std::env::var("HOME").unwrap_or_else(|_| ".".to_string()),
         ),
@@ -88,7 +88,7 @@ fn test_stats_config() -> StatsConfig {
 
 fn test_storage_config() -> StorageConfig {
     StorageConfig {
-        path: resolve_stats_path(
+        path: resolve_data_path(
             "~/.config/mcplease/mcplease.db",
             &std::env::var("HOME").unwrap_or_else(|_| ".".to_string()),
         ),

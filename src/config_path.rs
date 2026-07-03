@@ -24,7 +24,7 @@ pub fn resolve_config_path(
         .join("config.yaml")
 }
 
-pub fn resolve_stats_path(raw: &str, home: &str) -> PathBuf {
+pub fn resolve_data_path(raw: &str, home: &str) -> PathBuf {
     if let Some(rest) = raw.strip_prefix("~/") {
         return PathBuf::from(home).join(rest);
     }

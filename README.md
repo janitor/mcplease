@@ -30,6 +30,12 @@ version: 1
 server:
   listen: 127.0.0.1:7331
 
+storage:
+  path: ~/.config/mcplease/mcplease.db
+
+stats:
+  enabled: true
+
 upstreams:
   github:
     transport: http
@@ -37,6 +43,8 @@ upstreams:
     headers:
       Authorization: "Bearer ${GITHUB_MCP_TOKEN}"
 ```
+
+`storage.path` is the single SQLite database used for usage stats, OAuth tokens, known tools, and disabled-tool policy. Older configs that only set `stats.path` continue to use that path as the storage database.
 
 ## Run
 

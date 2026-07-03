@@ -8,7 +8,7 @@ use mcplease::{
     config::{
         AppConfig, HttpUpstreamConfig, ServerConfig, StatsConfig, StorageConfig, UpstreamConfig,
     },
-    config_path::resolve_stats_path,
+    config_path::resolve_data_path,
     oauth::{OAuthToken, OAuthTokenStore},
     registry::discover,
     router::ToolRouter,
@@ -67,14 +67,14 @@ async fn mcplease_discovers_and_calls_fake_http_upstream() {
             listen: "127.0.0.1:7331".parse().unwrap(),
         },
         storage: StorageConfig {
-            path: resolve_stats_path(
+            path: resolve_data_path(
                 "~/.config/mcplease/mcplease.db",
                 &std::env::var("HOME").unwrap_or_else(|_| ".".to_string()),
             ),
         },
         stats: StatsConfig {
             enabled: true,
-            path: resolve_stats_path(
+            path: resolve_data_path(
                 "~/.config/mcplease/usage.db",
                 &std::env::var("HOME").unwrap_or_else(|_| ".".to_string()),
             ),
@@ -169,7 +169,7 @@ async fn discovery_sends_cached_oauth_token_from_storage() {
         },
         stats: StatsConfig {
             enabled: true,
-            path: resolve_stats_path(
+            path: resolve_data_path(
                 "~/.config/mcplease/usage.db",
                 &std::env::var("HOME").unwrap_or_else(|_| ".".to_string()),
             ),

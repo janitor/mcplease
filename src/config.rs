@@ -9,7 +9,7 @@ use serde::Deserialize;
 use url::Url;
 
 use crate::{
-    config_path::resolve_stats_path,
+    config_path::resolve_data_path,
     error::{McpleaseError, Result},
     secrets::expand_env_refs,
 };
@@ -42,6 +42,7 @@ pub struct StorageConfig {
 #[derive(Debug, Clone, PartialEq)]
 pub struct StatsConfig {
     pub enabled: bool,
+    // Legacy field: accepted for backward-compatible config parsing, but runtime storage uses storage.path.
     pub path: PathBuf,
 }
 
@@ -266,11 +267,11 @@ where
             listen: raw.server.listen,
         },
         storage: StorageConfig {
-            path: resolve_stats_path(&storage_path, &home),
+            path: resolve_data_path(&storage_path, &home),
         },
         stats: StatsConfig {
             enabled: raw.stats.enabled,
-            path: resolve_stats_path(&stats_path, &home),
+            path: resolve_data_path(&stats_path, &home),
         },
         upstreams,
     })
