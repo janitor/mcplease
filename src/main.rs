@@ -16,7 +16,6 @@ use mcplease::{
     server::app,
     session::ClientSessions,
     stats::StatsRecorder,
-    stats::{open_readonly, render_usage_report, usage_sections},
 };
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, RwLock};
@@ -34,8 +33,6 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Show tool usage statistics
-    Stats(StatsArgs),
     /// Manage upstream authentication
     Auth(AuthArgs),
     /// Toggle upstream MCP servers in config
@@ -76,12 +73,6 @@ struct ServeArgs {
 
     #[arg(long, value_parser = ["trace", "debug", "info", "warn", "error"])]
     log_level: Option<String>,
-}
-
-#[derive(Debug, Parser)]
-struct StatsArgs {
-    #[arg(long)]
-    config: Option<PathBuf>,
 }
 
 #[derive(Debug, Parser)]
@@ -129,7 +120,6 @@ async fn main() -> anyhow::Result<()> {
 
     match cli.command {
         None => run_serve(cli.serve).await,
-        Some(Command::Stats(args)) => run_stats(args),
         Some(Command::Auth(args)) => run_auth(args).await,
         Some(Command::Tui(args)) => run_tui(args),
         Some(Command::Edit(args)) => run_edit(args),
@@ -154,15 +144,6 @@ async fn run_auth_login(args: AuthLoginArgs) -> anyhow::Result<()> {
         anyhow::bail!("auth login only supports HTTP upstreams");
     };
     login_http_upstream(&args.namespace, upstream, config.storage.path).await?;
-    Ok(())
-}
-
-fn run_stats(args: StatsArgs) -> anyhow::Result<()> {
-    let config_path = resolve_from_process(args.config);
-    let config = load_or_create_config(&config_path)?;
-    let connection = open_readonly(&config.storage.path)?;
-    let sections = usage_sections(&connection)?;
-    print!("{}", render_usage_report(&sections));
     Ok(())
 }
 
