@@ -15,6 +15,12 @@ pub struct ToolRouter {
     upstreams: BTreeMap<String, BoxedUpstream>,
 }
 
+#[derive(Clone)]
+pub struct ToolCallTarget {
+    pub original_name: String,
+    pub upstream: BoxedUpstream,
+}
+
 impl ToolRouter {
     pub fn new(catalog: ToolCatalog, upstreams: BTreeMap<String, BoxedUpstream>) -> Self {
         Self { catalog, upstreams }
@@ -45,14 +51,26 @@ impl ToolRouter {
         self.catalog.remove_upstream(namespace)
     }
 
-    pub async fn call(&self, exposed_name: &str, arguments: Value) -> Result<Value> {
+    pub fn call_target(&self, exposed_name: &str) -> Result<ToolCallTarget> {
         let mapping = self.catalog.resolve(exposed_name)?;
         let upstream = self
             .upstreams
             .get(&mapping.namespace)
+            .cloned()
             .ok_or_else(|| McpleaseError::UnknownNamespace(mapping.namespace.clone()))?;
 
-        upstream.call_tool(&mapping.original_name, arguments).await
+        Ok(ToolCallTarget {
+            original_name: mapping.original_name,
+            upstream,
+        })
+    }
+
+    pub async fn call(&self, exposed_name: &str, arguments: Value) -> Result<Value> {
+        let target = self.call_target(exposed_name)?;
+        target
+            .upstream
+            .call_tool(&target.original_name, arguments)
+            .await
     }
 
     pub async fn shutdown_all(&self) {

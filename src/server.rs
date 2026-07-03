@@ -131,10 +131,18 @@ async fn handle_mcp(
             let namespace = tool_namespace(name);
             debug!(tool = %name, client = %client_name, "routing tools/call");
             let started = Instant::now();
-            let call_result = {
-                let router = state.router.read().await;
-                router.call(name, arguments).await
-            };
+            let call_result = async {
+                let target = {
+                    let router = state.router.read().await;
+                    router.call_target(name)?
+                };
+
+                target
+                    .upstream
+                    .call_tool(&target.original_name, arguments)
+                    .await
+            }
+            .await;
             match call_result {
                 Ok(result) => {
                     record_tool_call(

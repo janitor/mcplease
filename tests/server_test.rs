@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use axum::{
@@ -19,7 +19,7 @@ use mcplease::{
 };
 use serde_json::{json, Value};
 use tempfile::NamedTempFile;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{oneshot, Mutex, RwLock};
 use tower::ServiceExt;
 
 fn tool(name: &str) -> Tool {
@@ -51,6 +51,32 @@ impl UpstreamTransport for FakeUpstream {
     }
 }
 
+struct BlockingUpstream {
+    entered_call: Mutex<Option<oneshot::Sender<()>>>,
+    release_call: Mutex<Option<oneshot::Receiver<()>>>,
+}
+
+#[async_trait]
+impl UpstreamTransport for BlockingUpstream {
+    async fn initialize(&self) -> Result<()> {
+        Ok(())
+    }
+
+    async fn list_tools(&self) -> Result<Vec<Tool>> {
+        Ok(vec![tool("search")])
+    }
+
+    async fn call_tool(&self, _original_name: &str, _arguments: Value) -> Result<Value> {
+        if let Some(sender) = self.entered_call.lock().await.take() {
+            let _ = sender.send(());
+        }
+        if let Some(receiver) = self.release_call.lock().await.take() {
+            let _ = receiver.await;
+        }
+        Ok(json!({"content": [{"type": "text", "text": "ok"}]}))
+    }
+}
+
 fn test_app(router: ToolRouter) -> axum::Router {
     app(
         Arc::new(RwLock::new(router)),
@@ -58,6 +84,47 @@ fn test_app(router: ToolRouter) -> axum::Router {
         None,
         None,
     )
+}
+
+#[tokio::test]
+async fn tools_call_releases_router_read_lock_while_upstream_runs() {
+    let (entered_tx, entered_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    let blocking: BoxedUpstream = Arc::new(BlockingUpstream {
+        entered_call: Mutex::new(Some(entered_tx)),
+        release_call: Mutex::new(Some(release_rx)),
+    });
+    let mut upstreams = BTreeMap::new();
+    upstreams.insert("github".to_string(), blocking);
+
+    let mut catalog = ToolCatalog::default();
+    catalog
+        .add_upstream_tools("github", vec![tool("search")])
+        .unwrap();
+    let router = Arc::new(RwLock::new(ToolRouter::new(catalog, upstreams)));
+    let service = app(router.clone(), ClientSessions::new(), None, None);
+
+    let request = tokio::spawn(async move {
+        service
+            .oneshot(rpc(
+                "tools/call",
+                json!({"name": "github_search", "arguments": {}}),
+            ))
+            .await
+            .unwrap()
+    });
+
+    entered_rx.await.unwrap();
+    let write_guard = tokio::time::timeout(Duration::from_millis(100), router.write()).await;
+    assert!(
+        write_guard.is_ok(),
+        "router write lock should be available while upstream call is pending"
+    );
+    drop(write_guard);
+
+    release_tx.send(()).unwrap();
+    let response = request.await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
 }
 
 #[tokio::test]
