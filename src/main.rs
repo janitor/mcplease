@@ -338,13 +338,7 @@ mod tests {
             BTreeMap::from([("github".to_string(), upstream)]),
         )));
 
-        let result = finish_server(
-            Err(io::Error::new(io::ErrorKind::Other, "serve failed")),
-            router,
-            None,
-            None,
-        )
-        .await;
+        let result = finish_server(Err(io::Error::other("serve failed")), router, None, None).await;
 
         assert!(result.is_err());
         assert_eq!(shutdown_calls.load(Ordering::SeqCst), 1);

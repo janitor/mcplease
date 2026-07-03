@@ -90,7 +90,7 @@ where
     while let Some(result) = discoveries.next().await {
         results.push(result);
     }
-    results.sort_by(|(left, _), (right, _)| left.cmp(right));
+    results.sort_by_key(|(namespace, _)| *namespace);
 
     for (namespace, result) in results {
         merge_single_discovery(

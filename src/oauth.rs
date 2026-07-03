@@ -174,13 +174,15 @@ pub async fn login_http_upstream(
 
     let token = exchange_code(
         &client,
-        &authorization_server_metadata.token_endpoint,
-        &registration.client_id,
-        registration.client_secret.as_deref(),
-        &redirect_uri,
-        &code,
-        &code_verifier,
-        &upstream.url,
+        AuthorizationCodeExchange {
+            token_endpoint: &authorization_server_metadata.token_endpoint,
+            client_id: &registration.client_id,
+            client_secret: registration.client_secret.as_deref(),
+            redirect_uri: &redirect_uri,
+            code: &code,
+            code_verifier: &code_verifier,
+            resource: &upstream.url,
+        },
     )
     .await?;
 
@@ -374,30 +376,34 @@ pub fn format_oauth_timestamp(timestamp: time::OffsetDateTime) -> String {
         .unwrap_or_else(|_| timestamp.unix_timestamp().to_string())
 }
 
+struct AuthorizationCodeExchange<'a> {
+    token_endpoint: &'a Url,
+    client_id: &'a str,
+    client_secret: Option<&'a str>,
+    redirect_uri: &'a str,
+    code: &'a str,
+    code_verifier: &'a str,
+    resource: &'a Url,
+}
+
 async fn exchange_code(
     client: &reqwest::Client,
-    token_endpoint: &Url,
-    client_id: &str,
-    client_secret: Option<&str>,
-    redirect_uri: &str,
-    code: &str,
-    code_verifier: &str,
-    resource: &Url,
+    exchange: AuthorizationCodeExchange<'_>,
 ) -> Result<TokenResponse> {
     let mut params = vec![
         ("grant_type", "authorization_code"),
-        ("client_id", client_id),
-        ("redirect_uri", redirect_uri),
-        ("code", code),
-        ("code_verifier", code_verifier),
-        ("resource", resource.as_str()),
+        ("client_id", exchange.client_id),
+        ("redirect_uri", exchange.redirect_uri),
+        ("code", exchange.code),
+        ("code_verifier", exchange.code_verifier),
+        ("resource", exchange.resource.as_str()),
     ];
-    if let Some(client_secret) = client_secret {
+    if let Some(client_secret) = exchange.client_secret {
         params.push(("client_secret", client_secret));
     }
 
     client
-        .post(token_endpoint.clone())
+        .post(exchange.token_endpoint.clone())
         .form(&params)
         .send()
         .await
@@ -458,12 +464,14 @@ async fn refresh_access_token(
         })
 }
 
+type OAuthCallbackResult = std::result::Result<String, String>;
+type OAuthCallbackSender = oneshot::Sender<OAuthCallbackResult>;
+type SharedOAuthCallbackSender = std::sync::Arc<tokio::sync::Mutex<Option<OAuthCallbackSender>>>;
+
 #[derive(Clone)]
 struct CallbackState {
     expected_state: String,
-    sender: std::sync::Arc<
-        tokio::sync::Mutex<Option<oneshot::Sender<std::result::Result<String, String>>>>,
-    >,
+    sender: SharedOAuthCallbackSender,
 }
 
 #[derive(Debug, Deserialize)]
@@ -477,7 +485,7 @@ fn serve_oauth_callback(
     listener: TcpListener,
     expected_state: String,
 ) -> (
-    oneshot::Receiver<std::result::Result<String, String>>,
+    oneshot::Receiver<OAuthCallbackResult>,
     tokio::task::JoinHandle<()>,
 ) {
     let (sender, receiver) = oneshot::channel();
