@@ -283,6 +283,6 @@ async fn stdio_upstream_read_times_out_when_process_never_replies() {
     let started = std::time::Instant::now();
     let error = upstream.initialize().await.unwrap_err();
 
-    assert!(started.elapsed() < std::time::Duration::from_secs(11));
+    assert!(started.elapsed() < std::time::Duration::from_secs(31));
     assert!(error.to_string().contains("timed out"));
 }

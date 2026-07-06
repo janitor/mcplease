@@ -17,7 +17,7 @@ use crate::{
 };
 
 const STDIO_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
-const STDIO_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const STDIO_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const STDIO_INIT_RETRY_DELAY: Duration = Duration::from_millis(100);
 const STDIO_INIT_MAX_ATTEMPTS: usize = 5;
 
