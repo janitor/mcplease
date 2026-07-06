@@ -125,7 +125,7 @@ async fn main() -> anyhow::Result<()> {
         Some(Command::Auth(args)) => run_auth(args).await,
         Some(Command::Tui(args)) => run_tui(args),
         Some(Command::Edit(args)) => run_edit(args),
-        Some(Command::Reload(args)) => run_reload(args),
+        Some(Command::Reload(args)) => run_reload(args).await,
     }
 }
 
@@ -161,13 +161,10 @@ fn run_edit(args: EditArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn run_reload(args: ReloadArgs) -> anyhow::Result<()> {
+async fn run_reload(args: ReloadArgs) -> anyhow::Result<()> {
     let config_path = resolve_from_process(args.config);
     let socket_path = reload_socket_path(&config_path);
-    let report = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(mcplease::reload::socket::request_reload(&socket_path))?;
+    let report = mcplease::reload::socket::request_reload(&socket_path).await?;
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }
