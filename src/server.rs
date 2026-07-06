@@ -1,21 +1,28 @@
-use std::{collections::BTreeSet, path::PathBuf, sync::mpsc, sync::Arc, time::Instant};
+use std::{
+    collections::BTreeSet, convert::Infallible, path::PathBuf, sync::mpsc, sync::Arc, time::Instant,
+};
 
 use axum::{
     extract::State,
-    http::{HeaderMap, HeaderValue, StatusCode},
-    response::{IntoResponse, Response},
-    routing::post,
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Response,
+    },
+    routing::get,
     Json, Router,
 };
+use futures_util::stream;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 use time::OffsetDateTime;
-use tokio::sync::RwLock;
+use tokio::sync::{broadcast::error::RecvError, RwLock};
 use tokio::task;
 use tower_http::cors::CorsLayer;
 use tracing::{debug, warn};
 
 use crate::{
+    client_events::ClientEventHub,
     error::{McpleaseError, Result},
     mcp::{error, success, tool_error_result, JsonRpcRequest, JsonRpcResponse, PROTOCOL_VERSION},
     router::ToolRouter,
@@ -28,12 +35,11 @@ const UNKNOWN_CLIENT: &str = "unknown";
 
 #[derive(Clone)]
 struct AppState {
-    // Arc lets every request handler share the same router; RwLock lets many readers in at once.
     router: Arc<RwLock<ToolRouter>>,
     sessions: ClientSessions,
-    // Stats are sent through a channel so request handling does not wait on SQLite writes.
     stats: Option<mpsc::SyncSender<ToolCallEvent>>,
     storage_path: Option<PathBuf>,
+    events: ClientEventHub,
 }
 
 pub fn app(
@@ -41,25 +47,65 @@ pub fn app(
     sessions: ClientSessions,
     stats: Option<mpsc::SyncSender<ToolCallEvent>>,
     storage_path: Option<PathBuf>,
+    events: ClientEventHub,
 ) -> Router {
     Router::new()
-        .route("/", post(handle_mcp))
-        .route("/mcp", post(handle_mcp))
+        .route("/", get(handle_mcp_get).post(handle_mcp_post))
+        .route("/mcp", get(handle_mcp_get).post(handle_mcp_post))
         .with_state(AppState {
             router,
             sessions,
             stats,
             storage_path,
+            events,
         })
         .layer(CorsLayer::permissive())
 }
 
-async fn handle_mcp(
+async fn handle_mcp_get(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let accepts_sse = headers
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("text/event-stream"));
+    if !accepts_sse {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+
+    let Some(session_id) = headers
+        .get("mcp-session-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+
+    if state.sessions.client_name(&session_id).is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    let rx = state.events.subscribe(session_id).await;
+    let stream = stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(payload) => {
+                    return Some((Ok::<Event, Infallible>(Event::default().data(payload)), rx));
+                }
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => return None,
+            }
+        }
+    });
+
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+async fn handle_mcp_post(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(request): Json<JsonRpcRequest>,
 ) -> Response {
-    // JSON-RPC notifications have no id. They should not receive a JSON-RPC response.
     if request.id.is_none() {
         return handle_notification(&request.method);
     }
@@ -77,7 +123,9 @@ async fn handle_mcp(
                 json!({
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {
-                        "tools": {}
+                        "tools": {
+                            "listChanged": true
+                        }
                     },
                     "serverInfo": {
                         "name": "mcplease",
@@ -140,8 +188,6 @@ async fn handle_mcp(
             let call_result = async {
                 let target = {
                     let router = state.router.read().await;
-                    // Resolve while holding the read lock, then drop it before awaiting upstream IO.
-                    // Holding an async lock across network/process work would block reloads.
                     router.call_target(name)?
                 };
 
@@ -225,7 +271,6 @@ fn tool_namespace(tool_name: &str) -> String {
 
 async fn disabled_names_from_storage(storage_path: Option<PathBuf>) -> Option<BTreeSet<String>> {
     let path = storage_path?;
-    // rusqlite is synchronous. spawn_blocking keeps SQLite work off Tokio's async worker threads.
     match task::spawn_blocking(move || {
         let connection = readonly_connection(path)?;
         disabled_tool_names(&connection)
@@ -248,7 +293,6 @@ async fn tool_disabled_in_storage(storage_path: Option<PathBuf>, tool_name: Stri
     let Some(path) = storage_path else {
         return false;
     };
-    // Policy checks happen on every tools/call, so failures are logged and treated as permissive.
     match task::spawn_blocking(move || {
         let connection = readonly_connection(path)?;
         is_tool_disabled(&connection, &tool_name)
@@ -298,7 +342,6 @@ fn record_tool_call(
         error_message,
     };
 
-    // try_send avoids backpressure from stats recording affecting user-facing tool latency.
     if let Err(error) = sender.try_send(event) {
         warn!(%error, "dropping tool call stats event");
     }

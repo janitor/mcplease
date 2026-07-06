@@ -7,6 +7,7 @@ use axum::{
 };
 use mcplease::{
     catalog::ToolCatalog,
+    client_events::ClientEventHub,
     error::{McpleaseError, Result},
     mcp::{JsonRpcResponse, Tool},
     router::ToolRouter,
@@ -79,6 +80,7 @@ fn test_app(router: ToolRouter) -> axum::Router {
         ClientSessions::new(),
         None,
         None,
+        ClientEventHub::new(),
     )
 }
 
@@ -98,7 +100,13 @@ async fn tools_call_releases_router_read_lock_while_upstream_runs() {
         .add_upstream_tools("github", vec![tool("search")])
         .unwrap();
     let router = Arc::new(RwLock::new(ToolRouter::new(catalog, upstreams)));
-    let service = app(router.clone(), ClientSessions::new(), None, None);
+    let service = app(
+        router.clone(),
+        ClientSessions::new(),
+        None,
+        None,
+        ClientEventHub::new(),
+    );
 
     let request = tokio::spawn(async move {
         service
@@ -138,17 +146,23 @@ async fn server_returns_initialize_result() {
 async fn initialize_returns_session_id_header() {
     let router = ToolRouter::new(ToolCatalog::default(), BTreeMap::new());
     let sessions = ClientSessions::new();
-    let response = app(Arc::new(RwLock::new(router)), sessions.clone(), None, None)
-        .oneshot(rpc(
-            "initialize",
-            json!({
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "clientInfo": {"name": "cursor", "version": "1.0"}
-            }),
-        ))
-        .await
-        .unwrap();
+    let response = app(
+        Arc::new(RwLock::new(router)),
+        sessions.clone(),
+        None,
+        None,
+        ClientEventHub::new(),
+    )
+    .oneshot(rpc(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "cursor", "version": "1.0"}
+        }),
+    ))
+    .await
+    .unwrap();
 
     let session_id = response
         .headers()
@@ -185,6 +199,7 @@ async fn tools_call_records_stats_row() {
         sessions.clone(),
         Some(stats.clone()),
         None,
+        ClientEventHub::new(),
     )
     .oneshot(rpc(
         "initialize",
@@ -204,29 +219,35 @@ async fn tools_call_records_stats_row() {
         .unwrap()
         .to_string();
 
-    let call_response = app(Arc::new(RwLock::new(router)), sessions, Some(stats), None)
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/mcp")
-                .header("content-type", "application/json")
-                .header("mcp-session-id", session_id)
-                .body(Body::from(
-                    json!({
-                        "jsonrpc": "2.0",
-                        "id": 2,
-                        "method": "tools/call",
-                        "params": {
-                            "name": "github_search",
-                            "arguments": {}
-                        }
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+    let call_response = app(
+        Arc::new(RwLock::new(router)),
+        sessions,
+        Some(stats),
+        None,
+        ClientEventHub::new(),
+    )
+    .oneshot(
+        Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header("content-type", "application/json")
+            .header("mcp-session-id", session_id)
+            .body(Body::from(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "github_search",
+                        "arguments": {}
+                    }
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(call_response.status(), StatusCode::OK);
     recorder.shutdown();
@@ -291,6 +312,7 @@ async fn tools_list_hides_disabled_tools() {
         ClientSessions::new(),
         None,
         Some(file.path().to_path_buf()),
+        ClientEventHub::new(),
     )
     .oneshot(rpc("tools/list", json!({})))
     .await
@@ -330,6 +352,7 @@ async fn tools_call_rejects_disabled_tool_without_calling_upstream() {
         ClientSessions::new(),
         None,
         Some(file.path().to_path_buf()),
+        ClientEventHub::new(),
     )
     .oneshot(rpc(
         "tools/call",
@@ -419,7 +442,7 @@ impl UpstreamTransport for FailingUpstream {
 }
 
 #[tokio::test]
-async fn initialize_does_not_advertise_tools_list_changed_without_sse() {
+async fn initialize_advertises_tools_list_changed() {
     let router = ToolRouter::new(ToolCatalog::default(), BTreeMap::new());
     let response = test_app(router)
         .oneshot(rpc("initialize", json!({"protocolVersion": "2025-06-18"})))
@@ -428,7 +451,51 @@ async fn initialize_does_not_advertise_tools_list_changed_without_sse() {
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let value: Value = serde_json::from_slice(&body).unwrap();
 
-    assert!(value["result"]["capabilities"]["tools"]["listChanged"].is_null());
+    assert_eq!(
+        value["result"]["capabilities"]["tools"]["listChanged"],
+        true
+    );
+}
+
+#[tokio::test]
+async fn get_mcp_returns_sse_stream() {
+    let router = ToolRouter::new(ToolCatalog::default(), BTreeMap::new());
+    let service = test_app(router);
+
+    let init = service
+        .clone()
+        .oneshot(rpc("initialize", json!({"protocolVersion": "2025-06-18"})))
+        .await
+        .unwrap();
+    let session_id = init
+        .headers()
+        .get("mcp-session-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    let response = service
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/mcp")
+                .header("accept", "text/event-stream")
+                .header("mcp-session-id", &session_id)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("text/event-stream"));
 }
 
 #[tokio::test]

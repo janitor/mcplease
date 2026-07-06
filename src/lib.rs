@@ -1,4 +1,5 @@
 pub mod catalog;
+pub mod client_events;
 pub mod config;
 pub mod config_path;
 pub mod editor;

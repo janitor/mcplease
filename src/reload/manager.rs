@@ -5,6 +5,7 @@ use tokio::sync::RwLock;
 use tracing::warn;
 
 use crate::{
+    client_events::ClientEventHub,
     config::{load_config, AppConfig},
     error::Result,
     registry::{discover_upstream, upstream_from_config},
@@ -26,6 +27,7 @@ pub struct UpstreamManager {
     router: Arc<RwLock<ToolRouter>>,
     config_path: PathBuf,
     applied_config: AppConfig,
+    events: ClientEventHub,
 }
 
 impl UpstreamManager {
@@ -33,11 +35,13 @@ impl UpstreamManager {
         router: Arc<RwLock<ToolRouter>>,
         config_path: PathBuf,
         applied_config: AppConfig,
+        events: ClientEventHub,
     ) -> Self {
         Self {
             router,
             config_path,
             applied_config,
+            events,
         }
     }
 
@@ -94,6 +98,14 @@ impl UpstreamManager {
         }
 
         self.applied_config = new_config;
+
+        let catalog_changed = !report.started.is_empty()
+            || !report.stopped.is_empty()
+            || !report.restarted.is_empty();
+        if catalog_changed {
+            self.events.broadcast_tools_list_changed().await;
+        }
+
         Ok(report)
     }
 

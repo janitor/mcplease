@@ -5,6 +5,7 @@ use axum::{
     http::Request,
 };
 use mcplease::{
+    client_events::ClientEventHub,
     config::{
         AppConfig, HttpUpstreamConfig, ServerConfig, StatsConfig, StorageConfig, UpstreamConfig,
     },
@@ -96,6 +97,7 @@ async fn mcplease_discovers_and_calls_fake_http_upstream() {
         ClientSessions::new(),
         None,
         None,
+        ClientEventHub::new(),
     )
     .oneshot(rpc("tools/list", json!({})))
     .await

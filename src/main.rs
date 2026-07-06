@@ -3,6 +3,7 @@ use std::{io, path::PathBuf, sync::Arc};
 use axum::serve;
 use clap::{Parser, Subcommand};
 use mcplease::{
+    client_events::ClientEventHub,
     config::{load_or_create_config, UpstreamConfig},
     config_path::resolve_from_process,
     oauth::login_http_upstream,
@@ -222,10 +223,12 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
         discovery.catalog,
         discovery.upstreams,
     )));
+    let events = ClientEventHub::new();
     let manager = Arc::new(Mutex::new(UpstreamManager::new(
         router.clone(),
         config_path.clone(),
         config.clone(),
+        events.clone(),
     )));
 
     let socket_path = reload_socket_path(&config_path);
@@ -250,6 +253,7 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
             sessions,
             stats_sender,
             Some(config.storage.path.clone()),
+            events,
         ),
     )
     .with_graceful_shutdown(shutdown_signal())

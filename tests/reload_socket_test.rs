@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use mcplease::{
+    client_events::ClientEventHub,
     config::{load_or_create_config, AppConfig, ServerConfig, StatsConfig, StorageConfig},
     config_path::resolve_data_path,
     reload::{
@@ -48,6 +49,7 @@ async fn reload_client_returns_report_json() {
         router,
         config_path.clone(),
         empty_config(),
+        ClientEventHub::new(),
     )));
 
     let socket_path = reload_socket_path(&config_path);

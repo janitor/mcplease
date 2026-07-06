@@ -10,6 +10,7 @@ use std::{
 use async_trait::async_trait;
 use mcplease::{
     catalog::ToolCatalog,
+    client_events::ClientEventHub,
     config::{load_config, set_upstream_enabled},
     error::Result,
     mcp::Tool,
@@ -105,7 +106,12 @@ upstreams:
         catalog,
         BTreeMap::from([("github".to_string(), upstream)]),
     )));
-    let mut manager = UpstreamManager::new(router.clone(), config_path.clone(), config);
+    let mut manager = UpstreamManager::new(
+        router.clone(),
+        config_path.clone(),
+        config,
+        ClientEventHub::new(),
+    );
 
     set_upstream_enabled(&config_path, "github", false).unwrap();
 
@@ -146,7 +152,12 @@ upstreams:
         catalog,
         BTreeMap::from([("github".to_string(), upstream)]),
     )));
-    let mut manager = UpstreamManager::new(router.clone(), config_path.clone(), config);
+    let mut manager = UpstreamManager::new(
+        router.clone(),
+        config_path.clone(),
+        config,
+        ClientEventHub::new(),
+    );
 
     set_upstream_enabled(&config_path, "github", false).unwrap();
 
@@ -186,7 +197,8 @@ upstreams: {}
         ToolCatalog::default(),
         BTreeMap::new(),
     )));
-    let mut manager = UpstreamManager::new(router, config_path.clone(), config);
+    let mut manager =
+        UpstreamManager::new(router, config_path.clone(), config, ClientEventHub::new());
 
     std::fs::write(
         &config_path,
@@ -202,4 +214,48 @@ upstreams: {}
     let report = manager.apply_reload().await.unwrap();
 
     assert_eq!(report.restart_required, vec!["server.listen"]);
+}
+
+#[tokio::test]
+async fn apply_reload_broadcasts_tools_list_changed_when_catalog_changes() {
+    let events = ClientEventHub::new();
+    let mut rx = events.subscribe("session-1".to_string()).await;
+
+    let temp = tempfile::tempdir().unwrap();
+    let config_path = temp.path().join("config.yaml");
+    let yaml = r#"
+version: 1
+server:
+  listen: 127.0.0.1:7331
+upstreams:
+  github:
+    transport: http
+    url: http://127.0.0.1:3101/mcp
+"#;
+    std::fs::write(&config_path, yaml).unwrap();
+
+    let config = load_config(&config_path).unwrap();
+    let shutdown_calls = Arc::new(AtomicUsize::new(0));
+    let upstream: BoxedUpstream = Arc::new(ShutdownCountingUpstream {
+        shutdown_calls: shutdown_calls.clone(),
+    });
+    let mut catalog = ToolCatalog::default();
+    catalog
+        .add_upstream_tools("github", vec![Tool::new("search")])
+        .unwrap();
+    let router = Arc::new(RwLock::new(ToolRouter::new(
+        catalog,
+        BTreeMap::from([("github".to_string(), upstream)]),
+    )));
+    let mut manager =
+        UpstreamManager::new(router.clone(), config_path.clone(), config, events.clone());
+
+    set_upstream_enabled(&config_path, "github", false).unwrap();
+
+    let report = manager.apply_reload().await.unwrap();
+    assert_eq!(report.stopped, vec!["github"]);
+
+    let message: serde_json::Value =
+        serde_json::from_str(&rx.recv().await.expect("notification")).unwrap();
+    assert_eq!(message["method"], "notifications/tools/list_changed");
 }
