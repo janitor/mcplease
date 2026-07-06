@@ -116,6 +116,7 @@ struct RawServerConfig {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "transport", rename_all = "lowercase")]
 enum RawUpstreamConfig {
+    // serde chooses the enum variant from the YAML `transport:` field.
     Http {
         url: Url,
         #[serde(default)]
@@ -200,6 +201,7 @@ where
         )));
     }
 
+    // Namespaces become part of exposed tool names, so keep them predictable and identifier-like.
     let namespace_pattern = Regex::new(r"^[a-z][a-z0-9_-]*$").expect("valid namespace regex");
     let mut upstreams = BTreeMap::new();
 
@@ -219,6 +221,7 @@ where
                 let mut resolved_headers = BTreeMap::new();
                 for (name, value) in headers {
                     let context = format!("upstreams.{namespace}.headers.{name}");
+                    // Secrets are expanded while loading config so transports only see final values.
                     let expanded = expand_env_refs(&value, &context, env_lookup)?;
                     resolved_headers.insert(name, expanded);
                 }
@@ -237,6 +240,7 @@ where
                 let mut resolved_env = BTreeMap::new();
                 for (name, value) in env {
                     let context = format!("upstreams.{namespace}.env.{name}");
+                    // Stdio upstream env can also refer to ${ENV_VAR}, matching HTTP headers.
                     let expanded = expand_env_refs(&value, &context, env_lookup)?;
                     resolved_env.insert(name, expanded);
                 }
@@ -254,6 +258,7 @@ where
 
     let home = default_home();
     let stats_path = raw.stats.path.clone().unwrap_or_else(default_stats_path);
+    // stats.path used to be the only DB setting; keep accepting it as storage.path for old configs.
     let storage_path = raw
         .storage
         .path

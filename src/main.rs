@@ -98,6 +98,7 @@ async fn shutdown_signal() {
 
     #[cfg(unix)]
     {
+        // On Unix we listen for both interactive Ctrl-C and service-manager SIGTERM.
         let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
             .expect("failed to install SIGTERM handler");
         tokio::select! {
@@ -184,6 +185,7 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
         "config loaded"
     );
 
+    // Shared runtime state is cheap to clone because the heavy data lives behind Arc/locks.
     let sessions = ClientSessions::new();
     let stats_recorder = if config.stats.enabled {
         match StatsRecorder::open(&config.storage.path) {
@@ -206,6 +208,7 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
     };
     let stats_sender = stats_recorder.as_ref().map(StatsRecorder::sender);
 
+    // Discovery performs the MCP initialize + tools/list handshake for each enabled upstream.
     let discovery = discover(&config).await;
     debug!(
         healthy_upstreams = discovery.upstreams.len(),
@@ -213,6 +216,8 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
         auth_required_upstreams = discovery.auth_required.len(),
         "upstream discovery finished"
     );
+    // The HTTP server mostly reads the router, while reload occasionally replaces entries.
+    // RwLock allows concurrent tool calls/listing but still gives reload exclusive access.
     let router = Arc::new(RwLock::new(ToolRouter::new(
         discovery.catalog,
         discovery.upstreams,
@@ -226,6 +231,7 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
     let socket_path = reload_socket_path(&config_path);
     let socket_path_for_cleanup = socket_path.clone();
     let manager_for_socket = manager.clone();
+    // Reload is controlled two ways: an explicit socket command and a config file watcher.
     tokio::spawn(async move {
         if let Err(error) = serve_reload_socket(socket_path, manager_for_socket).await {
             warn!(error = %error, "reload socket server stopped");

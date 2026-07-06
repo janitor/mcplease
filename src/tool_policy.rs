@@ -24,6 +24,7 @@ where
 {
     let now = format_called_at(OffsetDateTime::now_utc());
     for (original_name, tool) in tools {
+        // Store the schema as JSON text so SQLite can keep the original MCP shape.
         let input_schema = serde_json::to_string(&tool.input_schema)
             .map_err(|source| McpleaseError::InvalidConfig(source.to_string()))?;
         connection
@@ -83,6 +84,7 @@ pub fn set_tool_disabled(
     disabled: bool,
 ) -> Result<()> {
     if disabled {
+        // Disabled tools are tracked by exposed name because that is what clients call.
         let now = format_called_at(OffsetDateTime::now_utc());
         connection
             .execute(
@@ -105,6 +107,7 @@ pub fn set_tool_disabled(
 pub fn list_tool_rows(connection: &Connection) -> Result<Vec<ToolRow>> {
     let mut statement = connection
         .prepare(
+            // LEFT JOIN keeps enabled tools in the result while marking disabled ones.
             "SELECT
                 known_tools.namespace,
                 known_tools.original_name,

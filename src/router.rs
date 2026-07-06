@@ -43,6 +43,7 @@ impl ToolRouter {
     }
 
     pub fn take_upstream(&mut self, namespace: &str) -> Option<BoxedUpstream> {
+        // Removing from the router also removes all exposed tool names for that namespace.
         let upstream = self.upstreams.remove(namespace);
         self.catalog.remove_upstream(namespace);
         upstream
@@ -60,6 +61,7 @@ impl ToolRouter {
     }
 
     pub fn call_target(&self, exposed_name: &str) -> Result<ToolCallTarget> {
+        // Clients call names like "github_search"; upstreams still expect their original tool name.
         let mapping = self.catalog.resolve(exposed_name)?;
         let upstream = self
             .upstreams

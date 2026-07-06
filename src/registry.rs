@@ -80,6 +80,7 @@ where
 
         let namespace = namespace.as_str();
         let factory = &factory;
+        // Start discovery tasks together so one slow upstream does not delay all others.
         discoveries.push(async move {
             let result = discover_upstream(config, namespace, |ns, cfg| factory(ns, cfg)).await;
             (namespace, result)
@@ -90,6 +91,7 @@ where
     while let Some(result) = discoveries.next().await {
         results.push(result);
     }
+    // Futures complete in arbitrary order; sorting keeps logs/tests/reports deterministic.
     results.sort_by_key(|(namespace, _)| *namespace);
 
     for (namespace, result) in results {
@@ -141,6 +143,7 @@ where
     log_upstream_preparation(namespace, upstream_config);
     let upstream = factory(namespace, upstream_config);
 
+    // MCP servers must be initialized before they are allowed to answer tools/list.
     debug!(%namespace, "initializing upstream");
     if let Err(error) = upstream.initialize().await {
         if is_auth_required(&error) {
@@ -171,6 +174,7 @@ where
     debug!(%namespace, "listing upstream tools");
     match upstream.list_tools().await {
         Ok(tools) => {
+            // Known tools are persisted for the TUI, even though live routing uses the in-memory catalog.
             record_known_tools_for_namespace(config, namespace, tools.clone());
             SingleDiscovery {
                 upstream: Some(upstream),
@@ -240,6 +244,7 @@ async fn merge_single_discovery(
     }
 
     let Some(upstream) = result.upstream else {
+        // Disabled upstreams are successful no-ops: they are neither unhealthy nor routable.
         return;
     };
 

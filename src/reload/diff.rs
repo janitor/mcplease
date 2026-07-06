@@ -23,6 +23,7 @@ pub fn plan_upstream_reload(
         let is_active = active.contains(&namespace);
         let should_run = new_cfg.is_some_and(UpstreamConfig::enabled);
 
+        // Active state matters because failed/auth-required upstreams may exist in config but not in the router.
         if is_active && !should_run {
             actions.push(UpstreamAction::Stop(namespace));
             continue;
@@ -34,6 +35,7 @@ pub fn plan_upstream_reload(
         }
 
         if is_active && should_run && old_cfg != new_cfg {
+            // Config changed for an already-running upstream, so recreate the transport.
             actions.push(UpstreamAction::Restart(namespace));
         }
     }

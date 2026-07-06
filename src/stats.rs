@@ -28,6 +28,7 @@ impl StatsRecorder {
         let connection = storage::open_database(path)?;
         drop(connection);
 
+        // A dedicated OS thread is simple here because rusqlite is synchronous.
         let (sender, receiver) = mpsc::sync_channel(STATS_CHANNEL_CAPACITY);
         let db_path = path.to_path_buf();
         let worker = thread::spawn(move || {
@@ -59,6 +60,7 @@ impl StatsRecorder {
     }
 
     pub fn shutdown(mut self) {
+        // Dropping the sender closes the channel, which lets the worker finish its loop.
         drop(self.sender);
         if let Some(worker) = self.worker.take() {
             if let Err(error) = worker.join() {

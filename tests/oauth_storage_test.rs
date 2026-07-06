@@ -3,8 +3,8 @@ use std::time::{Duration, Instant};
 use mcplease::{
     oauth::{
         authorization_server_metadata_url, format_oauth_timestamp, pkce_s256_challenge,
-        protected_resource_metadata_url, BearerTokenProvider, DatabaseOAuthTokenProvider,
-        OAuthClient, OAuthToken, OAuthTokenStore,
+        protected_resource_metadata_url, select_oauth_scopes, BearerTokenProvider,
+        DatabaseOAuthTokenProvider, OAuthClient, OAuthToken, OAuthTokenStore,
     },
     storage::open_database,
 };
@@ -106,6 +106,34 @@ fn authorization_server_metadata_url_uses_upstream_origin() {
         metadata_url.as_str(),
         "https://mcp.fibery.io/.well-known/oauth-authorization-server"
     );
+}
+
+#[test]
+fn select_oauth_scopes_prefers_mcp_scope() {
+    let scopes = vec!["openid".to_string(), "mcp".to_string()];
+
+    assert_eq!(select_oauth_scopes(&scopes).as_deref(), Some("mcp"));
+}
+
+#[test]
+fn select_oauth_scopes_includes_openid_for_oidc_providers() {
+    let scopes = vec![
+        "profile".to_string(),
+        "offline_access".to_string(),
+        "openid".to_string(),
+    ];
+
+    assert_eq!(
+        select_oauth_scopes(&scopes).as_deref(),
+        Some("openid profile offline_access")
+    );
+}
+
+#[test]
+fn select_oauth_scopes_falls_back_to_first_supported_scope() {
+    let scopes = vec!["read".to_string(), "write".to_string()];
+
+    assert_eq!(select_oauth_scopes(&scopes).as_deref(), Some("read"));
 }
 
 #[test]

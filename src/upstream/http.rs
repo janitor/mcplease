@@ -26,6 +26,7 @@ pub struct HttpUpstream {
     url: Url,
     headers: HeaderMap,
     client: reqwest::Client,
+    // MCP HTTP servers can assign a session id during initialize. Later requests must echo it.
     session_id: Mutex<Option<HeaderValue>>,
     bearer_token_provider: Option<Arc<dyn BearerTokenProvider>>,
 }
@@ -57,6 +58,7 @@ impl HttpUpstream {
     ) -> Self {
         let mut header_map = HeaderMap::new();
         for (name, value) in headers {
+            // Invalid configured headers are ignored here rather than panicking during startup.
             if let (Ok(name), Ok(value)) = (
                 HeaderName::from_bytes(name.as_bytes()),
                 HeaderValue::from_str(&value),
@@ -80,6 +82,7 @@ impl HttpUpstream {
         if let Some(provider) = self.bearer_token_provider.clone() {
             let namespace = self.namespace.clone();
             let resource_uri = self.url.to_string();
+            // Token storage uses rusqlite, so fetch it on the blocking pool before building the request.
             let token = tokio::task::spawn_blocking(move || {
                 provider.bearer_token(&namespace, &resource_uri)
             })
@@ -116,6 +119,7 @@ impl HttpUpstream {
         );
         let body = json!({
             "jsonrpc": "2.0",
+            // HTTP requests are one-at-a-time from this transport's perspective, so a fixed id is enough.
             "id": 1,
             "method": method,
             "params": params
@@ -136,6 +140,7 @@ impl HttpUpstream {
 
         let response = send_with_timeout(&self.namespace, request).await?;
 
+        // Store the latest session id returned by the server for subsequent requests.
         if let Some(session_id) = response.headers().get("mcp-session-id").cloned() {
             *self.session_id.lock().await = Some(session_id);
         }
@@ -269,6 +274,7 @@ async fn send_with_timeout(
 }
 
 fn parse_json_rpc_response(body: &str, content_type: &str) -> Result<JsonRpcResponse> {
+    // MCP-over-HTTP may return either plain JSON or a small Server-Sent Events envelope.
     let payload = if content_type.starts_with("text/event-stream") {
         parse_sse_data(body)?
     } else {
@@ -278,6 +284,7 @@ fn parse_json_rpc_response(body: &str, content_type: &str) -> Result<JsonRpcResp
     match serde_json::from_str(&payload) {
         Ok(response) => Ok(response),
         Err(error) if !content_type.starts_with("text/event-stream") => {
+            // Some servers omit the SSE content-type, so try the SSE parser before failing.
             let sse_payload = parse_sse_data(body);
             match sse_payload {
                 Ok(payload) => serde_json::from_str(&payload).map_err(|sse_error| {
@@ -300,6 +307,7 @@ fn parse_sse_data(body: &str) -> Result<String> {
     let mut data_lines = Vec::new();
 
     for line in body.lines() {
+        // SSE payload lines look like `data: {...}`; comments/event ids are ignored.
         if let Some(data) = line.trim_start().strip_prefix("data:") {
             data_lines.push(data.trim_start());
         }
@@ -317,6 +325,7 @@ fn parse_sse_data(body: &str) -> Result<String> {
 #[async_trait]
 impl UpstreamTransport for HttpUpstream {
     async fn initialize(&self) -> Result<()> {
+        // MCP initialization is a request followed by an initialized notification.
         self.request(
             "initialize",
             json!({
@@ -360,6 +369,7 @@ impl UpstreamTransport for HttpUpstream {
             return Ok(());
         };
 
+        // The HTTP transport uses DELETE to ask the upstream to release this session.
         debug!(namespace = %self.namespace, "terminating http upstream session");
         let request = self
             .client
@@ -401,6 +411,7 @@ impl UpstreamTransport for HttpUpstream {
 }
 
 fn oauth_resource_metadata(headers: &HeaderMap) -> Option<String> {
+    // WWW-Authenticate can point clients at OAuth protected-resource metadata.
     let value = headers.get(WWW_AUTHENTICATE)?.to_str().ok()?;
     let marker = "resource_metadata=\"";
     let start = value.find(marker)? + marker.len();

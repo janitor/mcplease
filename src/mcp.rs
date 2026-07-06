@@ -6,6 +6,7 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum JsonRpcId {
+    // JSON-RPC allows ids to be strings or numbers. `untagged` tells serde to infer the shape.
     String(String),
     Number(i64),
 }
@@ -13,9 +14,11 @@ pub enum JsonRpcId {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JsonRpcRequest {
     pub jsonrpc: String,
+    // Notifications do not have an id; requests do.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<JsonRpcId>,
     pub method: String,
+    // MCP method params vary by method, so keep them as raw JSON at this boundary.
     #[serde(default)]
     pub params: Value,
 }
@@ -41,6 +44,7 @@ pub struct Tool {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    // MCP uses camelCase on the wire; Rust code keeps snake_case field names.
     #[serde(rename = "inputSchema")]
     pub input_schema: Value,
 }

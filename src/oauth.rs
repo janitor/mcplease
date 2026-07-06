@@ -127,29 +127,7 @@ pub async fn login_http_upstream(
         .as_ref()
         .map(|metadata| metadata.scopes_supported.as_slice())
         .unwrap_or(&authorization_server_metadata.scopes_supported);
-    let scope = supported_scopes
-        .iter()
-        .find(|scope| scope.as_str() == "mcp")
-        .cloned()
-        .or_else(|| {
-            supported_scopes
-                .iter()
-                .find(|scope| scope.as_str() == "offline")
-                .cloned()
-        })
-        .or_else(|| {
-            authorization_server_metadata
-                .scopes_supported
-                .iter()
-                .find(|scope| scope.as_str() == "offline")
-                .cloned()
-        })
-        .or_else(|| {
-            authorization_server_metadata
-                .scopes_supported
-                .first()
-                .cloned()
-        });
+    let scope = select_oauth_scopes(supported_scopes);
     let state = new_oauth_token();
     let code_verifier = new_oauth_token();
     let authorization_url = authorization_url(
@@ -347,6 +325,26 @@ fn authorization_url(
         }
     }
     url
+}
+
+pub fn select_oauth_scopes(supported: &[String]) -> Option<String> {
+    if supported.is_empty() {
+        return None;
+    }
+    if supported.iter().any(|scope| scope == "mcp") {
+        return Some("mcp".to_string());
+    }
+
+    const PREFERRED_ORDER: &[&str] = &["openid", "profile", "email", "offline_access", "offline"];
+    let selected: Vec<&str> = PREFERRED_ORDER
+        .iter()
+        .filter(|scope| supported.iter().any(|supported| supported == *scope))
+        .copied()
+        .collect();
+    if selected.is_empty() {
+        return Some(supported[0].clone());
+    }
+    Some(selected.join(" "))
 }
 
 pub fn pkce_s256_challenge(code_verifier: &str) -> String {

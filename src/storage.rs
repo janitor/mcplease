@@ -6,6 +6,7 @@ use crate::error::{McpleaseError, Result};
 
 pub fn open_database(path: &Path) -> Result<Connection> {
     if let Some(parent) = path.parent() {
+        // The database path may live under ~/.config, so create parents before opening SQLite.
         std::fs::create_dir_all(parent).map_err(|source| McpleaseError::StorageOpen {
             path: path.to_path_buf(),
             message: format!("failed to create parent directory: {source}"),
@@ -24,6 +25,7 @@ pub fn open_database(path: &Path) -> Result<Connection> {
 }
 
 pub fn migrate(connection: &Connection) -> rusqlite::Result<()> {
+    // Migrations are idempotent: startup can safely call this every time.
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS tool_calls (
             id INTEGER PRIMARY KEY AUTOINCREMENT,

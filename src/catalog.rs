@@ -13,6 +13,7 @@ pub fn rewrite_tool_references(
     tool_names: &[String],
 ) -> String {
     let mut names: Vec<&str> = tool_names.iter().map(String::as_str).collect();
+    // Replace longer names first so "search_repositories" is handled before "search".
     names.sort_by_key(|name| std::cmp::Reverse(name.len()));
 
     let mut output = description.to_string();
@@ -50,9 +51,11 @@ pub fn expose_upstream_tools(namespace: &str, tools: Vec<Tool>) -> Vec<(String, 
         .into_iter()
         .map(|mut tool| {
             let original_name = tool.name.clone();
+            // Namespacing avoids collisions when multiple upstreams export a tool with the same name.
             tool.name = format!("{namespace}_{original_name}");
 
             if let Some(description) = tool.description.take() {
+                // Tool descriptions may mention sibling tools by name; rewrite those references too.
                 tool.description = Some(rewrite_tool_references(
                     &description,
                     namespace,

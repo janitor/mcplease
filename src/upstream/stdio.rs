@@ -26,10 +26,12 @@ pub struct StdioUpstream {
     command: String,
     args: Vec<String>,
     env: BTreeMap<String, String>,
+    // Only one request can be in flight because stdin/stdout are a single ordered stream.
     session: Mutex<Option<StdioSession>>,
 }
 
 struct StdioSession {
+    // Keeping Child in the struct keeps the process alive for as long as the session exists.
     _child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
@@ -67,6 +69,7 @@ impl StdioUpstream {
             command
                 .args(&self.args)
                 .envs(&self.env)
+                // MCP stdio speaks newline-delimited JSON-RPC over the child process pipes.
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
@@ -117,6 +120,7 @@ impl StdioUpstream {
         let request_id = session.next_id;
         session.next_id += 1;
 
+        // Every request gets a unique id so responses can be matched even if notifications appear.
         let body = json!({
             "jsonrpc": "2.0",
             "id": request_id,
@@ -182,6 +186,7 @@ impl StdioUpstream {
             "method": "notifications/initialized",
         });
         write_json_line(&namespace, &mut session.stdin, &notification).await?;
+        // A few stdio servers need a moment after the notification before tools/list succeeds.
         tokio::time::sleep(STDIO_INIT_RETRY_DELAY).await;
         Ok(())
     }
@@ -204,6 +209,7 @@ impl StdioUpstream {
 }
 
 async fn write_json_line(namespace: &str, stdin: &mut ChildStdin, value: &Value) -> Result<()> {
+    // Stdio MCP frames each JSON-RPC message as one JSON value followed by '\n'.
     stdin
         .write_all(value.to_string().as_bytes())
         .await
@@ -274,6 +280,7 @@ async fn read_response(
             })?;
 
         if value.get("id").is_none() {
+            // Upstreams may emit notifications/log messages while we are waiting for a response.
             debug!(namespace, message = %trimmed, "ignoring stdio notification");
             continue;
         }
@@ -298,6 +305,7 @@ async fn read_response(
 }
 
 fn id_matches(id: &JsonRpcId, expected: u64) -> bool {
+    // JSON-RPC ids can be numbers or strings; tolerate either representation from upstreams.
     match id {
         JsonRpcId::Number(value) => *value == expected as i64,
         JsonRpcId::String(value) => value == &expected.to_string(),
@@ -317,6 +325,7 @@ impl UpstreamTransport for StdioUpstream {
                 Err(McpleaseError::UpstreamJsonRpc { namespace, message })
                     if message.contains("Session not initialized") =>
                 {
+                    // Some servers accept initialize but are not ready until the notification lands.
                     if attempt + 1 == STDIO_INIT_MAX_ATTEMPTS {
                         return Err(McpleaseError::UpstreamJsonRpc { namespace, message });
                     }
@@ -348,6 +357,7 @@ impl UpstreamTransport for StdioUpstream {
 
         if let Err(McpleaseError::UpstreamJsonRpc { namespace, message }) = &first_attempt {
             if message.contains("Session not found") {
+                // If the child forgot its session state, recreate the handshake and retry once.
                 debug!(
                     namespace = %namespace,
                     "stdio upstream session disappeared, restarting and retrying tool call"
@@ -376,6 +386,7 @@ impl UpstreamTransport for StdioUpstream {
 
         let namespace = self.namespace.clone();
         drop(session.stdin);
+        // Closing stdin is the polite shutdown signal for most stdio MCP servers.
         debug!(namespace = %namespace, "closed stdio upstream stdin");
 
         match timeout(STDIO_SHUTDOWN_TIMEOUT, session._child.wait()).await {

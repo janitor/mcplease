@@ -45,6 +45,7 @@ impl UpstreamManager {
         let new_config = load_config(&self.config_path)?;
         let mut report = ReloadReport::default();
 
+        // These settings affect global process state, so hot reload reports them but does not apply them.
         if new_config.server != self.applied_config.server {
             report.restart_required.push("server.listen".into());
         }
@@ -57,6 +58,7 @@ impl UpstreamManager {
 
         let active = {
             let router = self.router.read().await;
+            // The router is the source of truth for which upstreams are actually running.
             router.active_namespaces()
         };
 
@@ -69,6 +71,7 @@ impl UpstreamManager {
         let storage_path = new_config.storage.path.clone();
 
         for action in actions {
+            // Each action is applied sequentially so the shared router stays easy to reason about.
             match action {
                 UpstreamAction::Stop(namespace) => {
                     self.stop_upstream(&namespace).await;
@@ -97,6 +100,7 @@ impl UpstreamManager {
     async fn stop_upstream(&self, namespace: &str) {
         let upstream = {
             let mut router = self.router.write().await;
+            // Remove from routing before shutdown so new requests stop seeing this upstream.
             router.take_upstream(namespace)
         };
 
@@ -134,6 +138,7 @@ impl UpstreamManager {
         };
 
         let mut router = self.router.write().await;
+        // Add tools before inserting the upstream so no client can route to a half-registered server.
         if let Err(error) = router
             .catalog_mut()
             .add_upstream_tools(namespace, discovery.tools)

@@ -28,8 +28,10 @@ const UNKNOWN_CLIENT: &str = "unknown";
 
 #[derive(Clone)]
 struct AppState {
+    // Arc lets every request handler share the same router; RwLock lets many readers in at once.
     router: Arc<RwLock<ToolRouter>>,
     sessions: ClientSessions,
+    // Stats are sent through a channel so request handling does not wait on SQLite writes.
     stats: Option<mpsc::SyncSender<ToolCallEvent>>,
     storage_path: Option<PathBuf>,
 }
@@ -57,6 +59,7 @@ async fn handle_mcp(
     headers: HeaderMap,
     Json(request): Json<JsonRpcRequest>,
 ) -> Response {
+    // JSON-RPC notifications have no id. They should not receive a JSON-RPC response.
     if request.id.is_none() {
         return handle_notification(&request.method);
     }
@@ -94,6 +97,7 @@ async fn handle_mcp(
                 let router = state.router.read().await;
                 router.catalog().list_tools()
             };
+            // Disabled-tool policy lives in SQLite so the TUI can change it without reload.
             let disabled = disabled_names_from_storage(state.storage_path.clone()).await;
             let tools: Vec<_> = match disabled {
                 Some(disabled) => tools
@@ -134,6 +138,8 @@ async fn handle_mcp(
             let call_result = async {
                 let target = {
                     let router = state.router.read().await;
+                    // Resolve while holding the read lock, then drop it before awaiting upstream IO.
+                    // Holding an async lock across network/process work would block reloads.
                     router.call_target(name)?
                 };
 
@@ -217,6 +223,7 @@ fn tool_namespace(tool_name: &str) -> String {
 
 async fn disabled_names_from_storage(storage_path: Option<PathBuf>) -> Option<BTreeSet<String>> {
     let path = storage_path?;
+    // rusqlite is synchronous. spawn_blocking keeps SQLite work off Tokio's async worker threads.
     match task::spawn_blocking(move || {
         let connection = readonly_connection(path)?;
         disabled_tool_names(&connection)
@@ -239,6 +246,7 @@ async fn tool_disabled_in_storage(storage_path: Option<PathBuf>, tool_name: Stri
     let Some(path) = storage_path else {
         return false;
     };
+    // Policy checks happen on every tools/call, so failures are logged and treated as permissive.
     match task::spawn_blocking(move || {
         let connection = readonly_connection(path)?;
         is_tool_disabled(&connection, &tool_name)
@@ -288,6 +296,7 @@ fn record_tool_call(
         error_message,
     };
 
+    // try_send avoids backpressure from stats recording affecting user-facing tool latency.
     if let Err(error) = sender.try_send(event) {
         warn!(%error, "dropping tool call stats event");
     }
