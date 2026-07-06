@@ -77,9 +77,7 @@ async fn handle_mcp(
                 json!({
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {
-                        "tools": {
-                            "listChanged": true
-                        }
+                        "tools": {}
                     },
                     "serverInfo": {
                         "name": "mcplease",

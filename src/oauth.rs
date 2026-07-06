@@ -99,10 +99,6 @@ pub fn protected_resource_metadata_candidates(
     if let Some(url) = challenge_url.and_then(|value| Url::parse(value).ok()) {
         candidates.push(url);
     }
-    let origin = protected_resource_metadata_url(upstream_url);
-    if !candidates.iter().any(|url| url.as_str() == origin.as_str()) {
-        candidates.push(origin);
-    }
     if let Some(path) = upstream_url.path().strip_prefix('/') {
         if !path.is_empty() {
             let mut suffixed = upstream_url.clone();
@@ -117,7 +113,34 @@ pub fn protected_resource_metadata_candidates(
             }
         }
     }
+    let origin = protected_resource_metadata_url(upstream_url);
+    if !candidates.iter().any(|url| url.as_str() == origin.as_str()) {
+        candidates.push(origin);
+    }
     candidates
+}
+
+pub fn canonical_mcp_resource_uri(url: &Url) -> String {
+    let mut normalized = url.clone();
+    normalized.set_fragment(None);
+    let path = normalized.path().to_string();
+    if path != "/" && path.ends_with('/') {
+        normalized.set_path(path.trim_end_matches('/'));
+    }
+    normalized.as_str().to_string()
+}
+
+pub fn protected_resource_matches_upstream(
+    metadata: &ProtectedResourceMetadata,
+    upstream_url: &Url,
+) -> bool {
+    let Some(resource) = metadata.resource.as_deref() else {
+        return false;
+    };
+    let Ok(resource_url) = Url::parse(resource) else {
+        return false;
+    };
+    canonical_mcp_resource_uri(&resource_url) == canonical_mcp_resource_uri(upstream_url)
 }
 
 pub fn oauth_env_key(namespace: &str, suffix: &str) -> String {
@@ -257,11 +280,12 @@ pub async fn login_http_upstream(
 }
 
 #[derive(Debug, Deserialize)]
-struct ProtectedResourceMetadata {
+pub struct ProtectedResourceMetadata {
+    pub resource: Option<String>,
     #[serde(default)]
-    authorization_servers: Vec<Url>,
+    pub authorization_servers: Vec<Url>,
     #[serde(default)]
-    scopes_supported: Vec<String>,
+    pub scopes_supported: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -308,7 +332,10 @@ async fn discover_protected_resource_metadata(
     for metadata_url in
         protected_resource_metadata_candidates(upstream_url, challenge_url.as_deref())
     {
-        if let Ok(metadata) = fetch_protected_resource_metadata_at(client, &metadata_url).await {
+        let Ok(metadata) = fetch_protected_resource_metadata_at(client, &metadata_url).await else {
+            continue;
+        };
+        if protected_resource_matches_upstream(&metadata, upstream_url) {
             return Some(metadata);
         }
     }

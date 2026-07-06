@@ -2,11 +2,12 @@ use std::time::{Duration, Instant};
 
 use mcplease::{
     oauth::{
-        authorization_server_metadata_url, format_oauth_timestamp, oauth_client_from_env,
-        oauth_env_key, parse_resource_metadata_url, pkce_s256_challenge,
-        protected_resource_metadata_candidates, protected_resource_metadata_url,
-        select_oauth_scopes, BearerTokenProvider, DatabaseOAuthTokenProvider, OAuthClient,
-        OAuthToken, OAuthTokenStore,
+        authorization_server_metadata_url, canonical_mcp_resource_uri, format_oauth_timestamp,
+        oauth_client_from_env, oauth_env_key, parse_resource_metadata_url, pkce_s256_challenge,
+        protected_resource_matches_upstream, protected_resource_metadata_candidates,
+        protected_resource_metadata_url, select_oauth_scopes, BearerTokenProvider,
+        DatabaseOAuthTokenProvider, OAuthClient, OAuthToken, OAuthTokenStore,
+        ProtectedResourceMetadata,
     },
     storage::open_database,
 };
@@ -99,6 +100,22 @@ fn parse_resource_metadata_url_extracts_url_from_www_authenticate() {
 }
 
 #[test]
+fn protected_resource_metadata_candidates_prefers_path_scoped_before_origin() {
+    let upstream = Url::parse("https://ai-search.example/mcp").unwrap();
+
+    let candidates = protected_resource_metadata_candidates(&upstream, None);
+
+    assert_eq!(
+        candidates[0].as_str(),
+        "https://ai-search.example/.well-known/oauth-protected-resource/mcp"
+    );
+    assert_eq!(
+        candidates[1].as_str(),
+        "https://ai-search.example/.well-known/oauth-protected-resource"
+    );
+}
+
+#[test]
 fn protected_resource_metadata_candidates_prefers_challenge_url() {
     let upstream = Url::parse("https://ai-search.example/mcp").unwrap();
     let challenge =
@@ -110,6 +127,101 @@ fn protected_resource_metadata_candidates_prefers_challenge_url() {
         candidates[0].as_str(),
         "https://ai-search.example/.well-known/oauth-protected-resource/mcp"
     );
+    assert_eq!(candidates.len(), 2);
+}
+
+#[test]
+fn protected_resource_metadata_candidates_falls_back_to_origin_for_root_path() {
+    let upstream = Url::parse("https://mcp.example.com/").unwrap();
+
+    let candidates = protected_resource_metadata_candidates(&upstream, None);
+
+    assert_eq!(
+        candidates[0].as_str(),
+        "https://mcp.example.com/.well-known/oauth-protected-resource"
+    );
+}
+
+#[test]
+fn protected_resource_matches_upstream_accepts_canonical_resource() {
+    let upstream = Url::parse("https://ai-search.example/mcp").unwrap();
+    let metadata = ProtectedResourceMetadata {
+        resource: Some("https://ai-search.example/mcp".to_string()),
+        authorization_servers: vec![],
+        scopes_supported: vec![],
+    };
+
+    assert!(protected_resource_matches_upstream(&metadata, &upstream));
+}
+
+#[test]
+fn protected_resource_matches_upstream_rejects_missing_resource() {
+    let upstream = Url::parse("https://ai-search.example/mcp").unwrap();
+    let metadata = ProtectedResourceMetadata {
+        resource: None,
+        authorization_servers: vec![],
+        scopes_supported: vec![],
+    };
+
+    assert!(!protected_resource_matches_upstream(&metadata, &upstream));
+}
+
+#[test]
+fn protected_resource_matches_upstream_rejects_stale_resource() {
+    let upstream = Url::parse("https://ai-search.example/mcp").unwrap();
+    let metadata = ProtectedResourceMetadata {
+        resource: Some("https://other.example/mcp".to_string()),
+        authorization_servers: vec![],
+        scopes_supported: vec![],
+    };
+
+    assert!(!protected_resource_matches_upstream(&metadata, &upstream));
+}
+
+#[test]
+fn canonical_mcp_resource_uri_ignores_trailing_slash() {
+    let with_slash = Url::parse("https://ai-search.example/mcp/").unwrap();
+    let without_slash = Url::parse("https://ai-search.example/mcp").unwrap();
+
+    assert_eq!(
+        canonical_mcp_resource_uri(&with_slash),
+        canonical_mcp_resource_uri(&without_slash)
+    );
+}
+
+#[test]
+fn canonical_mcp_resource_uri_preserves_query_string() {
+    let tenant_a = Url::parse("https://host/mcp?tenant=a").unwrap();
+    let tenant_b = Url::parse("https://host/mcp?tenant=b").unwrap();
+
+    assert_ne!(
+        canonical_mcp_resource_uri(&tenant_a),
+        canonical_mcp_resource_uri(&tenant_b)
+    );
+}
+
+#[test]
+fn protected_resource_matches_upstream_rejects_different_query() {
+    let upstream = Url::parse("https://host/mcp?tenant=a").unwrap();
+    let metadata = ProtectedResourceMetadata {
+        resource: Some("https://host/mcp?tenant=b".to_string()),
+        authorization_servers: vec![],
+        scopes_supported: vec![],
+    };
+
+    assert!(!protected_resource_matches_upstream(&metadata, &upstream));
+}
+
+#[test]
+fn protected_resource_matches_upstream_accepts_matching_query() {
+    let upstream = Url::parse("https://host/mcp?tenant=a").unwrap();
+    let metadata = ProtectedResourceMetadata {
+        resource: Some("https://host/mcp?tenant=a".to_string()),
+        authorization_servers: vec![],
+        scopes_supported: vec![],
+    };
+
+    assert!(protected_resource_matches_upstream(&metadata, &upstream));
 }
 
 #[test]
@@ -120,8 +232,11 @@ fn protected_resource_metadata_candidates_falls_back_to_origin_well_known() {
 
     assert_eq!(
         candidates[0].as_str(),
-        "https://gitlab.example.com/.well-known/oauth-protected-resource"
+        "https://gitlab.example.com/.well-known/oauth-protected-resource/api/v4/mcp"
     );
+    assert!(candidates.iter().any(
+        |url| url.as_str() == "https://gitlab.example.com/.well-known/oauth-protected-resource"
+    ));
 }
 
 #[test]

@@ -419,7 +419,7 @@ impl UpstreamTransport for FailingUpstream {
 }
 
 #[tokio::test]
-async fn initialize_advertises_tools_list_changed() {
+async fn initialize_does_not_advertise_tools_list_changed_without_sse() {
     let router = ToolRouter::new(ToolCatalog::default(), BTreeMap::new());
     let response = test_app(router)
         .oneshot(rpc("initialize", json!({"protocolVersion": "2025-06-18"})))
@@ -428,10 +428,7 @@ async fn initialize_advertises_tools_list_changed() {
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let value: Value = serde_json::from_slice(&body).unwrap();
 
-    assert_eq!(
-        value["result"]["capabilities"]["tools"]["listChanged"],
-        true
-    );
+    assert!(value["result"]["capabilities"]["tools"]["listChanged"].is_null());
 }
 
 #[tokio::test]
