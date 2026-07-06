@@ -2,9 +2,11 @@ use std::time::{Duration, Instant};
 
 use mcplease::{
     oauth::{
-        authorization_server_metadata_url, format_oauth_timestamp, pkce_s256_challenge,
-        protected_resource_metadata_url, select_oauth_scopes, BearerTokenProvider,
-        DatabaseOAuthTokenProvider, OAuthClient, OAuthToken, OAuthTokenStore,
+        authorization_server_metadata_url, format_oauth_timestamp, oauth_client_from_env,
+        oauth_env_key, parse_resource_metadata_url, pkce_s256_challenge,
+        protected_resource_metadata_candidates, protected_resource_metadata_url,
+        select_oauth_scopes, BearerTokenProvider, DatabaseOAuthTokenProvider, OAuthClient,
+        OAuthToken, OAuthTokenStore,
     },
     storage::open_database,
 };
@@ -82,6 +84,67 @@ fn token_store_saves_and_loads_oauth_client_by_authorization_server() {
     assert_eq!(loaded.authorization_server, "https://auth.example.com");
     assert_eq!(loaded.client_id, "client-1");
     assert_eq!(loaded.client_secret, None);
+}
+
+#[test]
+fn parse_resource_metadata_url_extracts_url_from_www_authenticate() {
+    let header = r#"Bearer error="invalid_token", resource_metadata="https://ai-search.example/.well-known/oauth-protected-resource/mcp""#;
+
+    let url = parse_resource_metadata_url(header).unwrap();
+
+    assert_eq!(
+        url,
+        "https://ai-search.example/.well-known/oauth-protected-resource/mcp"
+    );
+}
+
+#[test]
+fn protected_resource_metadata_candidates_prefers_challenge_url() {
+    let upstream = Url::parse("https://ai-search.example/mcp").unwrap();
+    let challenge =
+        Some("https://ai-search.example/.well-known/oauth-protected-resource/mcp".to_string());
+
+    let candidates = protected_resource_metadata_candidates(&upstream, challenge.as_deref());
+
+    assert_eq!(
+        candidates[0].as_str(),
+        "https://ai-search.example/.well-known/oauth-protected-resource/mcp"
+    );
+}
+
+#[test]
+fn protected_resource_metadata_candidates_falls_back_to_origin_well_known() {
+    let upstream = Url::parse("https://gitlab.example.com/api/v4/mcp").unwrap();
+
+    let candidates = protected_resource_metadata_candidates(&upstream, None);
+
+    assert_eq!(
+        candidates[0].as_str(),
+        "https://gitlab.example.com/.well-known/oauth-protected-resource"
+    );
+}
+
+#[test]
+fn oauth_client_from_env_reads_namespace_scoped_variables() {
+    std::env::set_var(
+        "MCPLEASE_OAUTH_CLIENT_ID_AI_SEARCH_PROD",
+        "pre-registered-id",
+    );
+    let client = oauth_client_from_env("ai-search-prod");
+    std::env::remove_var("MCPLEASE_OAUTH_CLIENT_ID_AI_SEARCH_PROD");
+
+    assert_eq!(
+        client.as_ref().map(|entry| entry.client_id.as_str()),
+        Some("pre-registered-id")
+    );
+}
+
+#[test]
+fn oauth_env_key_normalizes_namespace() {
+    assert_eq!(
+        oauth_env_key("ai-search-prod", "CLIENT_ID"),
+        "MCPLEASE_OAUTH_CLIENT_ID_AI_SEARCH_PROD"
+    );
 }
 
 #[test]

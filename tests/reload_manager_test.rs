@@ -31,11 +31,7 @@ impl UpstreamTransport for ShutdownCountingUpstream {
     }
 
     async fn list_tools(&self) -> Result<Vec<Tool>> {
-        Ok(vec![Tool {
-            name: "search".into(),
-            description: None,
-            input_schema: json!({"type": "object"}),
-        }])
+        Ok(vec![Tool::new("search")])
     }
 
     async fn call_tool(&self, _original_name: &str, _arguments: Value) -> Result<Value> {
@@ -60,11 +56,7 @@ impl UpstreamTransport for DelayedShutdownUpstream {
     }
 
     async fn list_tools(&self) -> Result<Vec<Tool>> {
-        Ok(vec![Tool {
-            name: "search".into(),
-            description: None,
-            input_schema: json!({"type": "object"}),
-        }])
+        Ok(vec![Tool::new("search")])
     }
 
     async fn call_tool(&self, _original_name: &str, _arguments: Value) -> Result<Value> {
@@ -107,14 +99,7 @@ upstreams:
     });
     let mut catalog = ToolCatalog::default();
     catalog
-        .add_upstream_tools(
-            "github",
-            vec![Tool {
-                name: "search".into(),
-                description: None,
-                input_schema: json!({"type": "object"}),
-            }],
-        )
+        .add_upstream_tools("github", vec![Tool::new("search")])
         .unwrap();
     let router = Arc::new(RwLock::new(ToolRouter::new(
         catalog,
@@ -155,14 +140,7 @@ upstreams:
     });
     let mut catalog = ToolCatalog::default();
     catalog
-        .add_upstream_tools(
-            "github",
-            vec![Tool {
-                name: "search".into(),
-                description: None,
-                input_schema: json!({"type": "object"}),
-            }],
-        )
+        .add_upstream_tools("github", vec![Tool::new("search")])
         .unwrap();
     let router = Arc::new(RwLock::new(ToolRouter::new(
         catalog,

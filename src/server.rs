@@ -17,7 +17,7 @@ use tracing::{debug, warn};
 
 use crate::{
     error::{McpleaseError, Result},
-    mcp::{error, success, JsonRpcRequest, JsonRpcResponse, PROTOCOL_VERSION},
+    mcp::{error, success, tool_error_result, JsonRpcRequest, JsonRpcResponse, PROTOCOL_VERSION},
     router::ToolRouter,
     session::ClientSessions,
     stats::{format_called_at, ToolCallEvent},
@@ -77,7 +77,9 @@ async fn handle_mcp(
                 json!({
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {
-                        "tools": {}
+                        "tools": {
+                            "listChanged": true
+                        }
                     },
                     "serverInfo": {
                         "name": "mcplease",
@@ -93,11 +95,10 @@ async fn handle_mcp(
             response
         }
         "tools/list" => {
-            let tools = {
+            let (tools, catalog_generation) = {
                 let router = state.router.read().await;
-                router.catalog().list_tools()
+                (router.catalog().list_tools(), router.catalog_generation())
             };
-            // Disabled-tool policy lives in SQLite so the TUI can change it without reload.
             let disabled = disabled_names_from_storage(state.storage_path.clone()).await;
             let tools: Vec<_> = match disabled {
                 Some(disabled) => tools
@@ -109,7 +110,10 @@ async fn handle_mcp(
             json_response(success(
                 id,
                 json!({
-                    "tools": tools
+                    "tools": tools,
+                    "_meta": {
+                        "catalogGeneration": catalog_generation
+                    }
                 }),
             ))
         }
@@ -173,7 +177,7 @@ async fn handle_mcp(
                         false,
                         Some(err.to_string()),
                     );
-                    json_response(error(id, -32000, err.to_string()))
+                    json_response(success(id, tool_error_result(err.to_string())))
                 }
             }
         }

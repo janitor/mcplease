@@ -52,7 +52,7 @@ pub enum McpleaseError {
     #[error("unknown tool: {0}")]
     UnknownTool(String),
 
-    #[error("invalid tool name {0}; expected <namespace>.<tool>")]
+    #[error("invalid tool name {0}; expected <namespace>_<tool>")]
     InvalidToolName(String),
 
     #[error("failed to open database {path}: {message}")]

@@ -59,14 +59,7 @@ upstreams: {{}}
     record_known_tools(
         &connection,
         "github",
-        vec![(
-            "search".to_string(),
-            Tool {
-                name: "github_search".to_string(),
-                description: None,
-                input_schema: json!({"type": "object"}),
-            },
-        )],
+        vec![("search".to_string(), Tool::new("github_search"))],
     )
     .unwrap();
     drop(connection);

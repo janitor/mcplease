@@ -410,12 +410,9 @@ impl UpstreamTransport for HttpUpstream {
     }
 }
 
+use crate::oauth::parse_resource_metadata_url;
+
 fn oauth_resource_metadata(headers: &HeaderMap) -> Option<String> {
-    // WWW-Authenticate can point clients at OAuth protected-resource metadata.
     let value = headers.get(WWW_AUTHENTICATE)?.to_str().ok()?;
-    let marker = "resource_metadata=\"";
-    let start = value.find(marker)? + marker.len();
-    let rest = &value[start..];
-    let end = rest.find('"')?;
-    Some(rest[..end].to_string())
+    parse_resource_metadata_url(value)
 }

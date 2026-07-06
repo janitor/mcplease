@@ -7,8 +7,8 @@ use axum::{
 };
 use mcplease::{
     catalog::ToolCatalog,
-    error::Result,
-    mcp::Tool,
+    error::{McpleaseError, Result},
+    mcp::{JsonRpcResponse, Tool},
     router::ToolRouter,
     server::app,
     session::ClientSessions,
@@ -23,11 +23,7 @@ use tokio::sync::{oneshot, Mutex, RwLock};
 use tower::ServiceExt;
 
 fn tool(name: &str) -> Tool {
-    Tool {
-        name: name.to_string(),
-        description: None,
-        input_schema: json!({"type": "object"}),
-    }
+    Tool::new(name)
 }
 
 #[derive(Default)]
@@ -400,6 +396,86 @@ async fn server_accepts_initialized_notification() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::ACCEPTED);
+}
+
+struct FailingUpstream;
+
+#[async_trait]
+impl UpstreamTransport for FailingUpstream {
+    async fn initialize(&self) -> Result<()> {
+        Ok(())
+    }
+
+    async fn list_tools(&self) -> Result<Vec<Tool>> {
+        Ok(vec![tool("fail")])
+    }
+
+    async fn call_tool(&self, _original_name: &str, _arguments: Value) -> Result<Value> {
+        Err(McpleaseError::UpstreamJsonRpc {
+            namespace: "demo".to_string(),
+            message: "boom".to_string(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn initialize_advertises_tools_list_changed() {
+    let router = ToolRouter::new(ToolCatalog::default(), BTreeMap::new());
+    let response = test_app(router)
+        .oneshot(rpc("initialize", json!({"protocolVersion": "2025-06-18"})))
+        .await
+        .unwrap();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let value: Value = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(
+        value["result"]["capabilities"]["tools"]["listChanged"],
+        true
+    );
+}
+
+#[tokio::test]
+async fn tools_list_includes_catalog_generation() {
+    let mut catalog = ToolCatalog::default();
+    catalog
+        .add_upstream_tools("github", vec![tool("search")])
+        .unwrap();
+    let router = ToolRouter::new(catalog, BTreeMap::new());
+    let response = test_app(router)
+        .oneshot(rpc("tools/list", json!({})))
+        .await
+        .unwrap();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let value: Value = serde_json::from_slice(&body).unwrap();
+
+    assert!(value["result"]["_meta"]["catalogGeneration"].is_number());
+}
+
+#[tokio::test]
+async fn tools_call_upstream_failure_returns_is_error_result() {
+    let upstream: BoxedUpstream = Arc::new(FailingUpstream);
+    let mut upstreams = BTreeMap::new();
+    upstreams.insert("demo".to_string(), upstream);
+
+    let mut catalog = ToolCatalog::default();
+    catalog
+        .add_upstream_tools("demo", vec![tool("fail")])
+        .unwrap();
+
+    let response = test_app(ToolRouter::new(catalog, upstreams))
+        .oneshot(rpc(
+            "tools/call",
+            json!({"name": "demo_fail", "arguments": {}}),
+        ))
+        .await
+        .unwrap();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let value: JsonRpcResponse = serde_json::from_slice(&body).unwrap();
+
+    assert!(value.error.is_none());
+    let result = value.result.unwrap();
+    assert_eq!(result["isError"], true);
+    assert!(result["content"].is_array());
 }
 
 #[tokio::test]

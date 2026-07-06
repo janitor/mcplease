@@ -1,4 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+};
 
 use serde_json::Value;
 use tracing::warn;
@@ -13,6 +19,7 @@ use crate::{
 pub struct ToolRouter {
     catalog: ToolCatalog,
     upstreams: BTreeMap<String, BoxedUpstream>,
+    catalog_generation: Arc<AtomicU64>,
 }
 
 #[derive(Clone)]
@@ -23,11 +30,20 @@ pub struct ToolCallTarget {
 
 impl ToolRouter {
     pub fn new(catalog: ToolCatalog, upstreams: BTreeMap<String, BoxedUpstream>) -> Self {
-        Self { catalog, upstreams }
+        let catalog_generation = catalog.generation_handle();
+        Self {
+            catalog,
+            upstreams,
+            catalog_generation,
+        }
     }
 
     pub fn catalog(&self) -> &ToolCatalog {
         &self.catalog
+    }
+
+    pub fn catalog_generation(&self) -> u64 {
+        self.catalog_generation.load(Ordering::Relaxed)
     }
 
     pub fn active_namespaces(&self) -> BTreeSet<String> {

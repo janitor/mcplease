@@ -13,9 +13,12 @@ use sha2::{Digest, Sha256};
 use tokio::{net::TcpListener, sync::oneshot};
 use url::Url;
 
+use serde_json::json;
+
 use crate::{
     config::HttpUpstreamConfig,
     error::{McpleaseError, Result},
+    mcp::PROTOCOL_VERSION,
     storage::open_database,
 };
 
@@ -72,12 +75,69 @@ pub struct DatabaseOAuthTokenProvider {
 const OAUTH_REFRESH_SKEW_SECONDS: i64 = 60;
 const OAUTH_HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+pub fn parse_resource_metadata_url(www_authenticate: &str) -> Option<String> {
+    let marker = "resource_metadata=\"";
+    let start = www_authenticate.find(marker)? + marker.len();
+    let rest = &www_authenticate[start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
 pub fn protected_resource_metadata_url(upstream_url: &Url) -> Url {
     let mut metadata_url = upstream_url.clone();
     metadata_url.set_path("/.well-known/oauth-protected-resource");
     metadata_url.set_query(None);
     metadata_url.set_fragment(None);
     metadata_url
+}
+
+pub fn protected_resource_metadata_candidates(
+    upstream_url: &Url,
+    challenge_url: Option<&str>,
+) -> Vec<Url> {
+    let mut candidates = Vec::new();
+    if let Some(url) = challenge_url.and_then(|value| Url::parse(value).ok()) {
+        candidates.push(url);
+    }
+    let origin = protected_resource_metadata_url(upstream_url);
+    if !candidates.iter().any(|url| url.as_str() == origin.as_str()) {
+        candidates.push(origin);
+    }
+    if let Some(path) = upstream_url.path().strip_prefix('/') {
+        if !path.is_empty() {
+            let mut suffixed = upstream_url.clone();
+            suffixed.set_path(&format!("/.well-known/oauth-protected-resource/{path}"));
+            suffixed.set_query(None);
+            suffixed.set_fragment(None);
+            if !candidates
+                .iter()
+                .any(|url| url.as_str() == suffixed.as_str())
+            {
+                candidates.push(suffixed);
+            }
+        }
+    }
+    candidates
+}
+
+pub fn oauth_env_key(namespace: &str, suffix: &str) -> String {
+    let normalized = namespace.replace('-', "_").to_uppercase();
+    format!("MCPLEASE_OAUTH_{suffix}_{normalized}")
+}
+
+pub fn oauth_client_from_env(namespace: &str) -> Option<OAuthClientCredentials> {
+    let client_id = std::env::var(oauth_env_key(namespace, "CLIENT_ID")).ok()?;
+    let client_secret = std::env::var(oauth_env_key(namespace, "CLIENT_SECRET")).ok();
+    Some(OAuthClientCredentials {
+        client_id,
+        client_secret,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OAuthClientCredentials {
+    pub client_id: String,
+    pub client_secret: Option<String>,
 }
 
 pub fn authorization_server_metadata_url(issuer_url: &Url) -> Url {
@@ -94,23 +154,13 @@ pub async fn login_http_upstream(
     storage_path: PathBuf,
 ) -> Result<()> {
     let client = reqwest::Client::new();
-    let protected_resource = fetch_protected_resource_metadata(&client, &upstream.url)
-        .await
-        .ok();
+    let protected_resource = discover_protected_resource_metadata(&client, &upstream.url).await;
     let authorization_server = protected_resource
         .as_ref()
         .and_then(|metadata| metadata.authorization_servers.first().cloned())
         .unwrap_or_else(|| upstream.url.clone());
     let authorization_server_metadata =
         fetch_authorization_server_metadata(&client, &authorization_server).await?;
-    let registration_endpoint = authorization_server_metadata
-        .registration_endpoint
-        .clone()
-        .ok_or_else(|| {
-            McpleaseError::InvalidConfig(format!(
-                "OAuth authorization server {authorization_server} did not provide registration_endpoint"
-            ))
-        })?;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|source| {
         McpleaseError::InvalidConfig(format!("failed to bind OAuth callback listener: {source}"))
@@ -122,7 +172,23 @@ pub async fn login_http_upstream(
         })?
     );
 
-    let registration = register_client(&client, &registration_endpoint, &redirect_uri).await?;
+    let registration = if let Some(registration_endpoint) =
+        authorization_server_metadata.registration_endpoint.clone()
+    {
+        register_client(&client, &registration_endpoint, &redirect_uri).await?
+    } else if let Some(env_client) = oauth_client_from_env(namespace) {
+        ClientRegistrationResponse {
+            client_id: env_client.client_id,
+            client_secret: env_client.client_secret,
+        }
+    } else {
+        return Err(McpleaseError::InvalidConfig(format!(
+            "OAuth authorization server {authorization_server} did not provide registration_endpoint; \
+             set {} or use a server with Dynamic Client Registration",
+            oauth_env_key(namespace, "CLIENT_ID")
+        )));
+    };
+
     let supported_scopes = protected_resource
         .as_ref()
         .map(|metadata| metadata.scopes_supported.as_slice())
@@ -231,12 +297,65 @@ struct TokenResponse {
     expires_in: Option<i64>,
 }
 
-async fn fetch_protected_resource_metadata(
+async fn discover_protected_resource_metadata(
     client: &reqwest::Client,
     upstream_url: &Url,
+) -> Option<ProtectedResourceMetadata> {
+    let challenge_url = probe_oauth_challenge_url(client, upstream_url)
+        .await
+        .ok()
+        .flatten();
+    for metadata_url in
+        protected_resource_metadata_candidates(upstream_url, challenge_url.as_deref())
+    {
+        if let Ok(metadata) = fetch_protected_resource_metadata_at(client, &metadata_url).await {
+            return Some(metadata);
+        }
+    }
+    None
+}
+
+async fn probe_oauth_challenge_url(
+    client: &reqwest::Client,
+    upstream_url: &Url,
+) -> Result<Option<String>> {
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {
+                "name": "mcplease",
+                "version": env!("CARGO_PKG_VERSION")
+            }
+        }
+    });
+    let response = send_oauth_request(
+        client
+            .post(upstream_url.clone())
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .json(&body),
+    )
+    .await?;
+    if response.status() != reqwest::StatusCode::UNAUTHORIZED {
+        return Ok(None);
+    }
+    let header = response
+        .headers()
+        .get(reqwest::header::WWW_AUTHENTICATE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    Ok(header.and_then(|value| parse_resource_metadata_url(&value)))
+}
+
+async fn fetch_protected_resource_metadata_at(
+    client: &reqwest::Client,
+    metadata_url: &Url,
 ) -> Result<ProtectedResourceMetadata> {
-    let metadata_url = protected_resource_metadata_url(upstream_url);
-    send_oauth_request(client.get(metadata_url))
+    send_oauth_request(client.get(metadata_url.clone()))
         .await?
         .error_for_status()
         .map_err(|source| McpleaseError::UpstreamHttp {

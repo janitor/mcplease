@@ -57,11 +57,7 @@ impl UpstreamTransport for FakeUpstream {
         if self.fail_list {
             return Err(McpleaseError::InvalidConfig("list failed".to_string()));
         }
-        Ok(vec![Tool {
-            name: "search".to_string(),
-            description: None,
-            input_schema: json!({"type": "object"}),
-        }])
+        Ok(vec![Tool::new("search")])
     }
 
     async fn call_tool(&self, _original_name: &str, _arguments: Value) -> Result<Value> {

@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
 use mcplease::{
-    catalog::{rewrite_tool_references, ToolCatalog},
+    catalog::{expose_upstream_tools, rewrite_tool_references, ToolCatalog},
     error::Result,
     mcp::Tool,
     router::ToolRouter,
@@ -12,11 +12,35 @@ use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
 fn tool(name: &str) -> Tool {
-    Tool {
-        name: name.to_string(),
-        description: Some("Upstream tool".to_string()),
-        input_schema: json!({"type": "object"}),
-    }
+    let mut tool = Tool::new(name);
+    tool.description = Some("Upstream tool".to_string());
+    tool
+}
+
+#[test]
+fn expose_upstream_tools_preserves_title_and_output_schema() {
+    let mut tool = Tool::new("search");
+    tool.title = Some("Search".to_string());
+    tool.output_schema = Some(json!({"type": "object"}));
+
+    let exposed = expose_upstream_tools("github", vec![tool]);
+
+    assert_eq!(exposed[0].1.title.as_deref(), Some("Search"));
+    assert!(exposed[0].1.output_schema.is_some());
+}
+
+#[test]
+fn catalog_remove_upstream_bumps_generation() {
+    let mut catalog = ToolCatalog::default();
+    let initial = catalog.generation();
+    catalog
+        .add_upstream_tools("github", vec![tool("search")])
+        .unwrap();
+    assert!(catalog.generation() > initial);
+
+    let after_add = catalog.generation();
+    catalog.remove_upstream("github");
+    assert!(catalog.generation() > after_add);
 }
 
 #[test]
@@ -72,17 +96,17 @@ fn catalog_rewrites_intra_upstream_tool_references_in_description() {
         .add_upstream_tools(
             "tablepro",
             vec![
-                Tool {
-                    name: "list_connections".to_string(),
-                    description: Some(
-                        "Lists connections. Use query after `list_connections`.".to_string(),
-                    ),
-                    input_schema: json!({"type": "object"}),
+                {
+                    let mut tool = Tool::new("list_connections");
+                    tool.description =
+                        Some("Lists connections. Use query after `list_connections`.".to_string());
+                    tool
                 },
-                Tool {
-                    name: "query".to_string(),
-                    description: Some("Run query once list_connections is ready.".to_string()),
-                    input_schema: json!({"type": "object"}),
+                {
+                    let mut tool = Tool::new("query");
+                    tool.description =
+                        Some("Run query once list_connections is ready.".to_string());
+                    tool
                 },
             ],
         )
@@ -108,15 +132,15 @@ fn expose_upstream_tools_returns_original_and_rewritten_exposed_tools() {
     let exposed = mcplease::catalog::expose_upstream_tools(
         "tablepro",
         vec![
-            Tool {
-                name: "list_connections".to_string(),
-                description: Some("Use query after list_connections.".to_string()),
-                input_schema: json!({"type": "object"}),
+            {
+                let mut tool = Tool::new("list_connections");
+                tool.description = Some("Use query after list_connections.".to_string());
+                tool
             },
-            Tool {
-                name: "query".to_string(),
-                description: Some("Run query.".to_string()),
-                input_schema: json!({"type": "object"}),
+            {
+                let mut tool = Tool::new("query");
+                tool.description = Some("Run query.".to_string());
+                tool
             },
         ],
     );

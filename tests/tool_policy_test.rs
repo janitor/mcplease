@@ -10,11 +10,9 @@ use serde_json::json;
 use tempfile::NamedTempFile;
 
 fn tool(name: &str) -> Tool {
-    Tool {
-        name: name.to_string(),
-        description: Some(format!("{name} description")),
-        input_schema: json!({"type": "object"}),
-    }
+    let mut tool = Tool::new(name);
+    tool.description = Some(format!("{name} description"));
+    tool
 }
 
 #[test]
@@ -31,19 +29,17 @@ fn record_known_tools_upserts_rows_for_tui() {
     record_known_tools(
         &connection,
         "github",
-        vec![(
-            "search".to_string(),
-            Tool {
-                name: "github_search".to_string(),
-                description: Some("new description".to_string()),
-                input_schema: json!({
-                    "type": "object",
-                    "properties": {
-                        "q": {"type": "string"}
-                    }
-                }),
-            },
-        )],
+        vec![("search".to_string(), {
+            let mut tool = Tool::new("github_search");
+            tool.description = Some("new description".to_string());
+            tool.input_schema = json!({
+                "type": "object",
+                "properties": {
+                    "q": {"type": "string"}
+                }
+            });
+            tool
+        })],
     )
     .unwrap();
 

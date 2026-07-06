@@ -1,4 +1,10 @@
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+};
 
 use regex::Regex;
 
@@ -38,10 +44,21 @@ pub struct ToolMapping {
     pub original_name: String,
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct ToolCatalog {
     exposed: BTreeMap<String, Tool>,
     mappings: BTreeMap<String, ToolMapping>,
+    generation: Arc<AtomicU64>,
+}
+
+impl Default for ToolCatalog {
+    fn default() -> Self {
+        Self {
+            exposed: BTreeMap::new(),
+            mappings: BTreeMap::new(),
+            generation: Arc::new(AtomicU64::new(1)),
+        }
+    }
 }
 
 pub fn expose_upstream_tools(namespace: &str, tools: Vec<Tool>) -> Vec<(String, Tool)> {
@@ -69,6 +86,18 @@ pub fn expose_upstream_tools(namespace: &str, tools: Vec<Tool>) -> Vec<(String, 
 }
 
 impl ToolCatalog {
+    pub fn generation_handle(&self) -> Arc<AtomicU64> {
+        self.generation.clone()
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
+    }
+
+    fn bump_generation(&self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn add_upstream_tools(&mut self, namespace: &str, tools: Vec<Tool>) -> Result<()> {
         for (original_name, tool) in expose_upstream_tools(namespace, tools) {
             let exposed_name = tool.name.clone();
@@ -82,6 +111,7 @@ impl ToolCatalog {
             );
         }
 
+        self.bump_generation();
         Ok(())
     }
 
@@ -108,6 +138,10 @@ impl ToolCatalog {
         for key in &keys {
             self.exposed.remove(key);
             self.mappings.remove(key);
+        }
+
+        if !keys.is_empty() {
+            self.bump_generation();
         }
 
         keys.len()

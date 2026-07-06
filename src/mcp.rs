@@ -1,12 +1,13 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum JsonRpcId {
-    // JSON-RPC allows ids to be strings or numbers. `untagged` tells serde to infer the shape.
     String(String),
     Number(i64),
 }
@@ -14,11 +15,9 @@ pub enum JsonRpcId {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JsonRpcRequest {
     pub jsonrpc: String,
-    // Notifications do not have an id; requests do.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<JsonRpcId>,
     pub method: String,
-    // MCP method params vary by method, so keep them as raw JSON at this boundary.
     #[serde(default)]
     pub params: Value,
 }
@@ -43,15 +42,38 @@ pub struct JsonRpcError {
 pub struct Tool {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    // MCP uses camelCase on the wire; Rust code keeps snake_case field names.
     #[serde(rename = "inputSchema")]
     pub input_schema: Value,
+    #[serde(rename = "outputSchema", skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub annotations: Option<Value>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Tool {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            title: None,
+            description: None,
+            input_schema: json!({"type": "object"}),
+            output_schema: None,
+            annotations: None,
+            extra: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolsListResult {
     pub tools: Vec<Tool>,
+    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
 }
 
 pub fn success(id: JsonRpcId, result: Value) -> JsonRpcResponse {
@@ -73,4 +95,14 @@ pub fn error(id: JsonRpcId, code: i64, message: impl Into<String>) -> JsonRpcRes
             message: message.into(),
         }),
     }
+}
+
+pub fn tool_error_result(message: impl Into<String>) -> Value {
+    json!({
+        "content": [{
+            "type": "text",
+            "text": message.into()
+        }],
+        "isError": true
+    })
 }
