@@ -32,6 +32,7 @@ use crate::{
     session::ClientSessions,
     stats::{format_called_at, ToolCallEvent},
     tool_policy::{disabled_tool_names, is_tool_disabled},
+    tool_search::ToolSearchIndex,
     tool_surface::{
         parse_call_tool_arguments, parse_describe_tools_arguments, parse_search_tools_arguments,
         ToolSurface, CALL_TOOL_NAME, DESCRIBE_TOOLS_NAME, SEARCH_TOOLS_NAME,
@@ -57,19 +58,39 @@ pub fn app(
     stats: Option<mpsc::SyncSender<ToolCallEvent>>,
     storage_path: Option<PathBuf>,
     events: ClientEventHub,
-    surface: ToolSurface,
+    search_index: Option<Arc<dyn ToolSearchIndex>>,
 ) -> Router {
-    Router::new()
+    let static_state = AppState {
+        router: router.clone(),
+        sessions: sessions.clone(),
+        stats: stats.clone(),
+        storage_path: storage_path.clone(),
+        events: events.clone(),
+        surface: ToolSurface::Static,
+    };
+    let search_surface = match search_index {
+        Some(index) => ToolSurface::Search { index },
+        None => ToolSurface::Static,
+    };
+    let search_state = AppState {
+        router,
+        sessions,
+        stats,
+        storage_path,
+        events,
+        surface: search_surface,
+    };
+
+    let static_routes = Router::new()
         .route("/", get(handle_mcp_get).post(handle_mcp_post))
         .route("/mcp", get(handle_mcp_get).post(handle_mcp_post))
-        .with_state(AppState {
-            router,
-            sessions,
-            stats,
-            storage_path,
-            events,
-            surface,
-        })
+        .with_state(static_state);
+    let search_routes = Router::new()
+        .route("/mcp/search", get(handle_mcp_get).post(handle_mcp_post))
+        .with_state(search_state);
+
+    static_routes
+        .merge(search_routes)
         .layer(CorsLayer::permissive())
 }
 

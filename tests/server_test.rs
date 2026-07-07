@@ -17,7 +17,6 @@ use mcplease::{
     storage::open_database,
     tool_policy::{record_known_tools, set_tool_disabled},
     tool_search::SqliteFtsToolSearchIndex,
-    tool_surface::ToolSurface,
     upstream::{BoxedUpstream, UpstreamTransport},
 };
 use serde_json::{json, Value};
@@ -83,7 +82,7 @@ fn test_app(router: ToolRouter) -> axum::Router {
         None,
         None,
         ClientEventHub::new(),
-        ToolSurface::Static,
+        None,
     )
 }
 
@@ -109,7 +108,7 @@ async fn tools_call_releases_router_read_lock_while_upstream_runs() {
         None,
         None,
         ClientEventHub::new(),
-        ToolSurface::Static,
+        None,
     );
 
     let request = tokio::spawn(async move {
@@ -156,7 +155,7 @@ async fn initialize_returns_session_id_header() {
         None,
         None,
         ClientEventHub::new(),
-        ToolSurface::Static,
+        None,
     )
     .oneshot(rpc(
         "initialize",
@@ -205,7 +204,7 @@ async fn tools_call_records_stats_row() {
         Some(stats.clone()),
         None,
         ClientEventHub::new(),
-        ToolSurface::Static,
+        None,
     )
     .oneshot(rpc(
         "initialize",
@@ -231,7 +230,7 @@ async fn tools_call_records_stats_row() {
         Some(stats),
         None,
         ClientEventHub::new(),
-        ToolSurface::Static,
+        None,
     )
     .oneshot(
         Request::builder()
@@ -320,7 +319,7 @@ async fn tools_list_hides_disabled_tools() {
         None,
         Some(file.path().to_path_buf()),
         ClientEventHub::new(),
-        ToolSurface::Static,
+        None,
     )
     .oneshot(rpc("tools/list", json!({})))
     .await
@@ -361,7 +360,7 @@ async fn tools_call_rejects_disabled_tool_without_calling_upstream() {
         None,
         Some(file.path().to_path_buf()),
         ClientEventHub::new(),
-        ToolSurface::Static,
+        None,
     )
     .oneshot(rpc(
         "tools/call",
@@ -570,7 +569,7 @@ async fn root_endpoint_accepts_mcp_post_requests() {
 }
 
 #[tokio::test]
-async fn search_mode_tools_list_returns_only_gateway_tools() {
+async fn mcp_search_tools_list_returns_only_gateway_tools() {
     let mut catalog = ToolCatalog::default();
     catalog
         .add_upstream_tools("github", vec![tool("search"), tool("create_issue")])
@@ -588,11 +587,9 @@ async fn search_mode_tools_list_returns_only_gateway_tools() {
         None,
         Some(file.path().to_path_buf()),
         ClientEventHub::new(),
-        ToolSurface::Search {
-            index: Arc::new(index),
-        },
+        Some(Arc::new(index)),
     )
-    .oneshot(rpc("tools/list", json!({})))
+    .oneshot(rpc_at("/mcp/search", "tools/list", json!({})))
     .await
     .unwrap();
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
@@ -612,6 +609,34 @@ async fn search_mode_tools_list_returns_only_gateway_tools() {
             "mcplease_call_tool".to_string()
         ]
     );
+}
+
+#[tokio::test]
+async fn mcp_tools_list_remains_direct_when_search_index_exists() {
+    let mut catalog = ToolCatalog::default();
+    catalog
+        .add_upstream_tools("github", vec![tool("search")])
+        .unwrap();
+    let router = ToolRouter::new(catalog, BTreeMap::new());
+
+    let file = NamedTempFile::new().unwrap();
+    let index = SqliteFtsToolSearchIndex::new(file.path().to_path_buf());
+
+    let response = app(
+        Arc::new(RwLock::new(router)),
+        ClientSessions::new(),
+        None,
+        Some(file.path().to_path_buf()),
+        ClientEventHub::new(),
+        Some(Arc::new(index)),
+    )
+    .oneshot(rpc_at("/mcp", "tools/list", json!({})))
+    .await
+    .unwrap();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let value: Value = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(value["result"]["tools"][0]["name"], "github_search");
 }
 
 #[tokio::test]
@@ -645,14 +670,13 @@ async fn search_gateway_finds_describes_and_calls_real_tool() {
         None,
         Some(file.path().to_path_buf()),
         ClientEventHub::new(),
-        ToolSurface::Search {
-            index: Arc::new(index),
-        },
+        Some(Arc::new(index)),
     );
 
     let search_response = service
         .clone()
-        .oneshot(rpc(
+        .oneshot(rpc_at(
+            "/mcp/search",
             "tools/call",
             json!({
                 "name": "mcplease_search_tools",
@@ -672,7 +696,8 @@ async fn search_gateway_finds_describes_and_calls_real_tool() {
 
     let describe_response = service
         .clone()
-        .oneshot(rpc(
+        .oneshot(rpc_at(
+            "/mcp/search",
             "tools/call",
             json!({
                 "name": "mcplease_describe_tools",
@@ -701,7 +726,8 @@ async fn search_gateway_finds_describes_and_calls_real_tool() {
     );
 
     let call_response = service
-        .oneshot(rpc(
+        .oneshot(rpc_at(
+            "/mcp/search",
             "tools/call",
             json!({
                 "name": "mcplease_call_tool",
@@ -743,14 +769,13 @@ async fn search_gateway_calls_are_recorded_in_stats() {
         Some(stats),
         Some(file.path().to_path_buf()),
         ClientEventHub::new(),
-        ToolSurface::Search {
-            index: Arc::new(index),
-        },
+        Some(Arc::new(index)),
     );
 
     service
         .clone()
-        .oneshot(rpc(
+        .oneshot(rpc_at(
+            "/mcp/search",
             "tools/call",
             json!({
                 "name": "mcplease_search_tools",
@@ -761,7 +786,8 @@ async fn search_gateway_calls_are_recorded_in_stats() {
         .unwrap();
     service
         .clone()
-        .oneshot(rpc(
+        .oneshot(rpc_at(
+            "/mcp/search",
             "tools/call",
             json!({
                 "name": "mcplease_describe_tools",
@@ -771,7 +797,8 @@ async fn search_gateway_calls_are_recorded_in_stats() {
         .await
         .unwrap();
     service
-        .oneshot(rpc(
+        .oneshot(rpc_at(
+            "/mcp/search",
             "tools/call",
             json!({
                 "name": "mcplease_call_tool",

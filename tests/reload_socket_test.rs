@@ -2,10 +2,7 @@ use std::sync::Arc;
 
 use mcplease::{
     client_events::ClientEventHub,
-    config::{
-        load_or_create_config, AppConfig, ServerConfig, StatsConfig, StorageConfig,
-        ToolSurfaceConfig, ToolSurfaceMode,
-    },
+    config::{load_or_create_config, AppConfig, ServerConfig, StatsConfig, StorageConfig},
     config_path::resolve_data_path,
     reload::{
         manager::UpstreamManager,
@@ -33,9 +30,6 @@ fn empty_config() -> AppConfig {
                 "~/.config/mcplease/usage.db",
                 &std::env::var("HOME").unwrap_or_else(|_| ".".to_string()),
             ),
-        },
-        tool_surface: ToolSurfaceConfig {
-            mode: ToolSurfaceMode::Static,
         },
         upstreams: Default::default(),
     }

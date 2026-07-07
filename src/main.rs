@@ -4,7 +4,7 @@ use axum::serve;
 use clap::{Parser, Subcommand};
 use mcplease::{
     client_events::ClientEventHub,
-    config::{load_or_create_config, ToolSurfaceMode, UpstreamConfig},
+    config::{load_or_create_config, UpstreamConfig},
     config_path::resolve_from_process,
     oauth::login_http_upstream,
     registry::discover,
@@ -18,7 +18,6 @@ use mcplease::{
     session::ClientSessions,
     stats::StatsRecorder,
     tool_search::{rebuild_tool_search_index, SqliteFtsToolSearchIndex, ToolSearchIndex},
-    tool_surface::ToolSurface,
 };
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, RwLock};
@@ -265,31 +264,22 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
         discovery.upstreams,
     )));
     let events = ClientEventHub::new();
-    let tool_search_index: Option<Arc<dyn ToolSearchIndex>> =
-        if config.tool_surface.mode == ToolSurfaceMode::Search {
-            let index = Arc::new(SqliteFtsToolSearchIndex::new(config.storage.path.clone()));
-            {
-                let router = router.read().await;
-                rebuild_tool_search_index(index.as_ref(), &router.catalog().search_documents())?;
-            }
-            info!(
-                path = %config.storage.path.display(),
-                "tool search surface enabled"
-            );
-            Some(index)
-        } else {
-            None
-        };
-    let tool_surface = match tool_search_index.clone() {
-        Some(index) => ToolSurface::Search { index },
-        None => ToolSurface::Static,
-    };
+    let tool_search_index: Arc<dyn ToolSearchIndex> =
+        Arc::new(SqliteFtsToolSearchIndex::new(config.storage.path.clone()));
+    {
+        let router = router.read().await;
+        rebuild_tool_search_index(tool_search_index.as_ref(), &router.catalog().search_documents())?;
+    }
+    debug!(
+        path = %config.storage.path.display(),
+        "tool search index rebuilt"
+    );
     let manager = Arc::new(Mutex::new(UpstreamManager::new(
         router.clone(),
         config_path.clone(),
         config.clone(),
         events.clone(),
-        tool_search_index,
+        Some(tool_search_index.clone()),
     )));
 
     let socket_path = reload_socket_path(&config_path);
@@ -315,7 +305,7 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
             stats_sender,
             Some(config.storage.path.clone()),
             events,
-            tool_surface,
+            Some(tool_search_index),
         ),
     )
     .with_graceful_shutdown(shutdown_signal())

@@ -7,8 +7,7 @@ use axum::{
 use mcplease::{
     client_events::ClientEventHub,
     config::{
-        AppConfig, HttpUpstreamConfig, ServerConfig, StatsConfig, StorageConfig, ToolSurfaceConfig,
-        ToolSurfaceMode, UpstreamConfig,
+        AppConfig, HttpUpstreamConfig, ServerConfig, StatsConfig, StorageConfig, UpstreamConfig,
     },
     config_path::resolve_data_path,
     oauth::{OAuthToken, OAuthTokenStore},
@@ -17,7 +16,6 @@ use mcplease::{
     server::app,
     session::ClientSessions,
     storage::open_database,
-    tool_surface::ToolSurface,
 };
 use serde_json::{json, Value};
 use tempfile::NamedTempFile;
@@ -82,9 +80,6 @@ async fn mcplease_discovers_and_calls_fake_http_upstream() {
                 &std::env::var("HOME").unwrap_or_else(|_| ".".to_string()),
             ),
         },
-        tool_surface: ToolSurfaceConfig {
-            mode: ToolSurfaceMode::Static,
-        },
         upstreams: BTreeMap::from([(
             "github".to_string(),
             UpstreamConfig::Http(HttpUpstreamConfig {
@@ -103,7 +98,7 @@ async fn mcplease_discovers_and_calls_fake_http_upstream() {
         None,
         None,
         ClientEventHub::new(),
-        ToolSurface::Static,
+        None,
     )
     .oneshot(rpc("tools/list", json!({})))
     .await
@@ -181,9 +176,6 @@ async fn discovery_sends_cached_oauth_token_from_storage() {
                 "~/.config/mcplease/usage.db",
                 &std::env::var("HOME").unwrap_or_else(|_| ".".to_string()),
             ),
-        },
-        tool_surface: ToolSurfaceConfig {
-            mode: ToolSurfaceMode::Static,
         },
         upstreams: BTreeMap::from([(
             "github".to_string(),

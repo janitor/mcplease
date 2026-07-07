@@ -292,24 +292,7 @@ upstreams: {}
 }
 
 #[test]
-fn tool_surface_defaults_to_static() {
-    let yaml = r#"
-version: 1
-server:
-  listen: 127.0.0.1:7331
-upstreams: {}
-"#;
-
-    let config = load_config_from_str(yaml, |_| None).unwrap();
-
-    assert_eq!(
-        config.tool_surface.mode,
-        mcplease::config::ToolSurfaceMode::Static
-    );
-}
-
-#[test]
-fn tool_surface_search_mode_can_be_configured() {
+fn legacy_tool_surface_section_is_ignored() {
     let yaml = r#"
 version: 1
 server:
@@ -321,26 +304,6 @@ upstreams: {}
 
     let config = load_config_from_str(yaml, |_| None).unwrap();
 
-    assert_eq!(
-        config.tool_surface.mode,
-        mcplease::config::ToolSurfaceMode::Search
-    );
-}
-
-#[test]
-fn unknown_tool_surface_mode_is_rejected() {
-    let yaml = r#"
-version: 1
-server:
-  listen: 127.0.0.1:7331
-tool_surface:
-  mode: hybrid
-upstreams: {}
-"#;
-
-    let err = load_config_from_str(yaml, |_| None)
-        .unwrap_err()
-        .to_string();
-
-    assert!(err.contains("unknown variant"));
+    assert_eq!(config.version, 1);
+    assert!(config.upstreams.is_empty());
 }
