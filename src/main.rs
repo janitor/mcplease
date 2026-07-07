@@ -268,7 +268,10 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
         Arc::new(SqliteFtsToolSearchIndex::new(config.storage.path.clone()));
     {
         let router = router.read().await;
-        rebuild_tool_search_index(tool_search_index.as_ref(), &router.catalog().search_documents())?;
+        rebuild_tool_search_index(
+            tool_search_index.as_ref(),
+            &router.catalog().search_documents(),
+        )?;
     }
     debug!(
         path = %config.storage.path.display(),

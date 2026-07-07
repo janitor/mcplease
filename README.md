@@ -62,12 +62,11 @@ Use `Tab` to switch between upstream and tool screens. Tool rows are populated f
 
 ## Tool Search Surface
 
-By default, `mcplease` exposes every discovered upstream tool through `tools/list`.
-For large tool catalogs, enable search mode to expose a small gateway surface instead:
+By default, `mcplease` exposes every discovered upstream tool through `tools/list` on `/mcp`.
+For large tool catalogs, point clients at `/mcp/search` to expose a small gateway surface instead:
 
-```yaml
-tool_surface:
-  mode: search
+```text
+http://127.0.0.1:7331/mcp/search
 ```
 
 Search mode exposes:
@@ -76,7 +75,7 @@ Search mode exposes:
 - `mcplease_describe_tools`: return full definitions and input schemas for exact tool names.
 - `mcplease_call_tool`: call a real upstream tool by exact exposed name.
 
-The search backend is internal. The first implementation uses the local SQLite storage database with FTS5/BM25 and rebuilds the index after startup discovery and hot reload.
+The search backend is internal. It uses the local SQLite storage database with FTS5/BM25 and rebuilds the index after startup discovery and hot reload.
 
 To inspect the local tool-search index directly:
 
