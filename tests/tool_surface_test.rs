@@ -18,11 +18,7 @@ impl ToolSearchIndex for EmptyIndex {
         Ok(())
     }
 
-    fn search(
-        &self,
-        _query: &str,
-        _limit: usize,
-    ) -> mcplease::error::Result<Vec<ToolSearchHit>> {
+    fn search(&self, _query: &str, _limit: usize) -> mcplease::error::Result<Vec<ToolSearchHit>> {
         Ok(Vec::new())
     }
 }

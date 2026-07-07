@@ -87,13 +87,13 @@ pub fn parse_describe_tools_arguments(value: &Value) -> Result<DescribeToolsArgs
     let names = value
         .get("names")
         .and_then(Value::as_array)
-        .ok_or_else(|| McpleaseError::InvalidConfig("mcplease_describe_tools requires names".into()))?
+        .ok_or_else(|| {
+            McpleaseError::InvalidConfig("mcplease_describe_tools requires names".into())
+        })?
         .iter()
         .map(|value| {
             value.as_str().map(str::to_string).ok_or_else(|| {
-                McpleaseError::InvalidConfig(
-                    "mcplease_describe_tools names must be strings".into(),
-                )
+                McpleaseError::InvalidConfig("mcplease_describe_tools names must be strings".into())
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -106,10 +106,7 @@ pub fn parse_call_tool_arguments(value: &Value) -> Result<CallToolArgs> {
         .and_then(Value::as_str)
         .ok_or_else(|| McpleaseError::InvalidConfig("mcplease_call_tool requires name".into()))?
         .to_string();
-    let arguments = value
-        .get("arguments")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
+    let arguments = value.get("arguments").cloned().unwrap_or_else(|| json!({}));
     Ok(CallToolArgs { name, arguments })
 }
 

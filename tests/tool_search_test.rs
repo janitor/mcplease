@@ -65,8 +65,7 @@ fn rebuild_tool_search_index_replaces_old_documents() {
         )],
     )
     .unwrap();
-    rebuild_tool_search_index(&index, &[doc("slack_send_message", "Send Slack messages")])
-        .unwrap();
+    rebuild_tool_search_index(&index, &[doc("slack_send_message", "Send Slack messages")]).unwrap();
 
     assert!(index.search("github", 5).unwrap().is_empty());
     assert_eq!(

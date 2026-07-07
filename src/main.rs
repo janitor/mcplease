@@ -17,6 +17,7 @@ use mcplease::{
     server::app,
     session::ClientSessions,
     stats::StatsRecorder,
+    tool_surface::ToolSurface,
 };
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, RwLock};
@@ -251,6 +252,7 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
             stats_sender,
             Some(config.storage.path.clone()),
             events,
+            ToolSurface::Static,
         ),
     )
     .with_graceful_shutdown(shutdown_signal())

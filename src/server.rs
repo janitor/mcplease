@@ -24,11 +24,18 @@ use tracing::{debug, warn};
 use crate::{
     client_events::ClientEventHub,
     error::{McpleaseError, Result},
-    mcp::{error, success, tool_error_result, JsonRpcRequest, JsonRpcResponse, PROTOCOL_VERSION},
+    mcp::{
+        error, success, tool_error_result, JsonRpcId, JsonRpcRequest, JsonRpcResponse,
+        PROTOCOL_VERSION,
+    },
     router::ToolRouter,
     session::ClientSessions,
     stats::{format_called_at, ToolCallEvent},
     tool_policy::{disabled_tool_names, is_tool_disabled},
+    tool_surface::{
+        parse_call_tool_arguments, parse_describe_tools_arguments, parse_search_tools_arguments,
+        ToolSurface, CALL_TOOL_NAME, DESCRIBE_TOOLS_NAME, SEARCH_TOOLS_NAME,
+    },
 };
 
 const UNKNOWN_CLIENT: &str = "unknown";
@@ -40,6 +47,7 @@ struct AppState {
     stats: Option<mpsc::SyncSender<ToolCallEvent>>,
     storage_path: Option<PathBuf>,
     events: ClientEventHub,
+    surface: ToolSurface,
 }
 
 pub fn app(
@@ -48,6 +56,7 @@ pub fn app(
     stats: Option<mpsc::SyncSender<ToolCallEvent>>,
     storage_path: Option<PathBuf>,
     events: ClientEventHub,
+    surface: ToolSurface,
 ) -> Router {
     Router::new()
         .route("/", get(handle_mcp_get).post(handle_mcp_post))
@@ -58,6 +67,7 @@ pub fn app(
             stats,
             storage_path,
             events,
+            surface,
         })
         .layer(CorsLayer::permissive())
 }
@@ -153,6 +163,7 @@ async fn handle_mcp_post(
                     .collect(),
                 None => tools,
             };
+            let tools = state.surface.visible_tools(tools);
             json_response(success(
                 id,
                 json!({
@@ -176,54 +187,22 @@ async fn handle_mcp_post(
                 return json_response(error(id, -32602, "tools/call requires params.name"));
             };
 
-            if tool_disabled_in_storage(state.storage_path.clone(), name.to_string()).await {
-                warn!(tool = %name, "disabled tool call rejected");
-                return json_response(error(id, -32000, format!("tool disabled: {name}")));
-            }
-
             let client_name = resolve_client_name(&headers, &state.sessions);
-            let namespace = tool_namespace(name);
-            debug!(tool = %name, client = %client_name, "routing tools/call");
-            let started = Instant::now();
-            let call_result = async {
-                let target = {
-                    let router = state.router.read().await;
-                    router.call_target(name)?
-                };
+            if state.surface.is_search_mode() {
+                if let Some(response) = handle_gateway_tool_call(
+                    id.clone(),
+                    name,
+                    arguments.clone(),
+                    &client_name,
+                    &state,
+                )
+                .await
+                {
+                    return response;
+                }
+            }
 
-                target
-                    .upstream
-                    .call_tool(&target.original_name, arguments)
-                    .await
-            }
-            .await;
-            match call_result {
-                Ok(result) => {
-                    record_tool_call(
-                        &state.stats,
-                        &client_name,
-                        name,
-                        &namespace,
-                        started.elapsed(),
-                        true,
-                        None,
-                    );
-                    json_response(success(id, result))
-                }
-                Err(err) => {
-                    warn!(tool = %name, error = %err, "tools/call failed");
-                    record_tool_call(
-                        &state.stats,
-                        &client_name,
-                        name,
-                        &namespace,
-                        started.elapsed(),
-                        false,
-                        Some(err.to_string()),
-                    );
-                    json_response(success(id, tool_error_result(err.to_string())))
-                }
-            }
+            call_real_tool(id, name.to_string(), arguments, &client_name, &state).await
         }
         other => {
             warn!(method = %other, "unknown mcp method");
@@ -244,6 +223,148 @@ fn handle_notification(method: &str) -> Response {
 
 fn json_response(response: JsonRpcResponse) -> Response {
     Json(response).into_response()
+}
+
+async fn handle_gateway_tool_call(
+    id: JsonRpcId,
+    name: &str,
+    arguments: Value,
+    client_name: &str,
+    state: &AppState,
+) -> Option<Response> {
+    match name {
+        SEARCH_TOOLS_NAME => {
+            let args = match parse_search_tools_arguments(&arguments) {
+                Ok(args) => args,
+                Err(error) => {
+                    return Some(json_response(crate::mcp::error(
+                        id,
+                        -32602,
+                        error.to_string(),
+                    )));
+                }
+            };
+            let Some(index) = state.surface.search_index() else {
+                return Some(json_response(crate::mcp::error(
+                    id,
+                    -32000,
+                    "tool search is not enabled",
+                )));
+            };
+            let result =
+                match tokio::task::spawn_blocking(move || index.search(&args.query, args.limit))
+                    .await
+                {
+                    Ok(Ok(hits)) => {
+                        let text = serde_json::to_string_pretty(&hits)
+                            .unwrap_or_else(|_| "[]".to_string());
+                        json!({
+                            "content": [{
+                                "type": "text",
+                                "text": text
+                            }],
+                            "structuredContent": {"tools": hits},
+                            "isError": false
+                        })
+                    }
+                    Ok(Err(error)) => tool_error_result(error.to_string()),
+                    Err(error) => tool_error_result(format!("tool search task failed: {error}")),
+                };
+            Some(json_response(success(id, result)))
+        }
+        DESCRIBE_TOOLS_NAME => {
+            let args = match parse_describe_tools_arguments(&arguments) {
+                Ok(args) => args,
+                Err(error) => {
+                    return Some(json_response(crate::mcp::error(
+                        id,
+                        -32602,
+                        error.to_string(),
+                    )));
+                }
+            };
+            let tools = {
+                let router = state.router.read().await;
+                router
+                    .catalog()
+                    .list_tools()
+                    .into_iter()
+                    .filter(|tool| args.names.contains(&tool.name))
+                    .collect::<Vec<_>>()
+            };
+            Some(json_response(success(id, json!({ "tools": tools }))))
+        }
+        CALL_TOOL_NAME => {
+            let args = match parse_call_tool_arguments(&arguments) {
+                Ok(args) => args,
+                Err(error) => {
+                    return Some(json_response(crate::mcp::error(
+                        id,
+                        -32602,
+                        error.to_string(),
+                    )));
+                }
+            };
+            Some(call_real_tool(id, args.name, args.arguments, client_name, state).await)
+        }
+        _ => None,
+    }
+}
+
+async fn call_real_tool(
+    id: JsonRpcId,
+    name: String,
+    arguments: Value,
+    client_name: &str,
+    state: &AppState,
+) -> Response {
+    if tool_disabled_in_storage(state.storage_path.clone(), name.clone()).await {
+        warn!(tool = %name, "disabled tool call rejected");
+        return json_response(error(id, -32000, format!("tool disabled: {name}")));
+    }
+
+    let namespace = tool_namespace(&name);
+    debug!(tool = %name, client = %client_name, "routing tools/call");
+    let started = Instant::now();
+    let call_result = async {
+        let target = {
+            let router = state.router.read().await;
+            router.call_target(&name)?
+        };
+
+        target
+            .upstream
+            .call_tool(&target.original_name, arguments)
+            .await
+    }
+    .await;
+    match call_result {
+        Ok(result) => {
+            record_tool_call(
+                &state.stats,
+                client_name,
+                &name,
+                &namespace,
+                started.elapsed(),
+                true,
+                None,
+            );
+            json_response(success(id, result))
+        }
+        Err(err) => {
+            warn!(tool = %name, error = %err, "tools/call failed");
+            record_tool_call(
+                &state.stats,
+                client_name,
+                &name,
+                &namespace,
+                started.elapsed(),
+                false,
+                Some(err.to_string()),
+            );
+            json_response(success(id, tool_error_result(err.to_string())))
+        }
+    }
 }
 
 fn client_name_from_initialize(params: &Value) -> &str {
