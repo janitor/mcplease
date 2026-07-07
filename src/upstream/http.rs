@@ -21,6 +21,21 @@ use crate::{
 const HTTP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+#[derive(Clone, Copy, Debug)]
+pub struct HttpUpstreamTimeouts {
+    pub request: Duration,
+    pub shutdown: Duration,
+}
+
+impl Default for HttpUpstreamTimeouts {
+    fn default() -> Self {
+        Self {
+            request: HTTP_REQUEST_TIMEOUT,
+            shutdown: HTTP_SHUTDOWN_TIMEOUT,
+        }
+    }
+}
+
 pub struct HttpUpstream {
     namespace: String,
     url: Url,
@@ -29,11 +44,18 @@ pub struct HttpUpstream {
     // MCP HTTP servers can assign a session id during initialize. Later requests must echo it.
     session_id: Mutex<Option<HeaderValue>>,
     bearer_token_provider: Option<Arc<dyn BearerTokenProvider>>,
+    timeouts: HttpUpstreamTimeouts,
 }
 
 impl HttpUpstream {
     pub fn new(namespace: impl Into<String>, url: Url, headers: BTreeMap<String, String>) -> Self {
-        Self::new_inner(namespace, url, headers, None)
+        Self::new_inner(
+            namespace,
+            url,
+            headers,
+            None,
+            HttpUpstreamTimeouts::default(),
+        )
     }
 
     pub fn new_with_bearer_token_provider(
@@ -47,6 +69,32 @@ impl HttpUpstream {
             url,
             headers,
             Some(Arc::new(bearer_token_provider)),
+            HttpUpstreamTimeouts::default(),
+        )
+    }
+
+    pub fn new_with_timeouts(
+        namespace: impl Into<String>,
+        url: Url,
+        headers: BTreeMap<String, String>,
+        timeouts: HttpUpstreamTimeouts,
+    ) -> Self {
+        Self::new_inner(namespace, url, headers, None, timeouts)
+    }
+
+    pub fn new_with_bearer_token_provider_and_timeouts(
+        namespace: impl Into<String>,
+        url: Url,
+        headers: BTreeMap<String, String>,
+        bearer_token_provider: impl BearerTokenProvider + 'static,
+        timeouts: HttpUpstreamTimeouts,
+    ) -> Self {
+        Self::new_inner(
+            namespace,
+            url,
+            headers,
+            Some(Arc::new(bearer_token_provider)),
+            timeouts,
         )
     }
 
@@ -55,6 +103,7 @@ impl HttpUpstream {
         url: Url,
         headers: BTreeMap<String, String>,
         bearer_token_provider: Option<Arc<dyn BearerTokenProvider>>,
+        timeouts: HttpUpstreamTimeouts,
     ) -> Self {
         let mut header_map = HeaderMap::new();
         for (name, value) in headers {
@@ -74,6 +123,7 @@ impl HttpUpstream {
             client: reqwest::Client::new(),
             session_id: Mutex::new(None),
             bearer_token_provider,
+            timeouts,
         }
     }
 
@@ -138,7 +188,7 @@ impl HttpUpstream {
             request = request.header("Mcp-Session-Id", session_id);
         }
 
-        let response = send_with_timeout(&self.namespace, request).await?;
+        let response = send_with_timeout(&self.namespace, request, self.timeouts.request).await?;
 
         // Store the latest session id returned by the server for subsequent requests.
         if let Some(session_id) = response.headers().get("mcp-session-id").cloned() {
@@ -227,7 +277,7 @@ impl HttpUpstream {
             request = request.header("Mcp-Session-Id", session_id);
         }
 
-        let response = send_with_timeout(&self.namespace, request).await?;
+        let response = send_with_timeout(&self.namespace, request, self.timeouts.request).await?;
 
         if let Some(session_id) = response.headers().get("mcp-session-id").cloned() {
             *self.session_id.lock().await = Some(session_id);
@@ -259,8 +309,9 @@ impl HttpUpstream {
 async fn send_with_timeout(
     namespace: &str,
     request: reqwest::RequestBuilder,
+    request_timeout: Duration,
 ) -> Result<reqwest::Response> {
-    match timeout(HTTP_REQUEST_TIMEOUT, request.send()).await {
+    match timeout(request_timeout, request.send()).await {
         Ok(Ok(response)) => Ok(response),
         Ok(Err(source)) => Err(McpleaseError::UpstreamHttp {
             namespace: namespace.to_string(),
@@ -268,7 +319,7 @@ async fn send_with_timeout(
         }),
         Err(_) => Err(McpleaseError::InvalidConfig(format!(
             "http request to upstream {namespace} timed out after {}ms",
-            HTTP_REQUEST_TIMEOUT.as_millis()
+            request_timeout.as_millis()
         ))),
     }
 }
@@ -378,7 +429,7 @@ impl UpstreamTransport for HttpUpstream {
             .header("Mcp-Session-Id", session_id)
             .header("MCP-Protocol-Version", PROTOCOL_VERSION);
 
-        let response = match timeout(HTTP_SHUTDOWN_TIMEOUT, request.send()).await {
+        let response = match timeout(self.timeouts.shutdown, request.send()).await {
             Ok(Ok(response)) => response,
             Ok(Err(source)) => {
                 return Err(McpleaseError::UpstreamHttp {
@@ -389,7 +440,7 @@ impl UpstreamTransport for HttpUpstream {
             Err(_) => {
                 warn!(
                     namespace = %self.namespace,
-                    timeout_ms = HTTP_SHUTDOWN_TIMEOUT.as_millis(),
+                    timeout_ms = self.timeouts.shutdown.as_millis(),
                     "http upstream session delete timed out"
                 );
                 return Ok(());

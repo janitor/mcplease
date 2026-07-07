@@ -21,11 +21,29 @@ const STDIO_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const STDIO_INIT_RETRY_DELAY: Duration = Duration::from_millis(100);
 const STDIO_INIT_MAX_ATTEMPTS: usize = 5;
 
+#[derive(Clone, Copy, Debug)]
+pub struct StdioUpstreamTimeouts {
+    pub request: Duration,
+    pub shutdown: Duration,
+    pub init_retry_delay: Duration,
+}
+
+impl Default for StdioUpstreamTimeouts {
+    fn default() -> Self {
+        Self {
+            request: STDIO_REQUEST_TIMEOUT,
+            shutdown: STDIO_SHUTDOWN_TIMEOUT,
+            init_retry_delay: STDIO_INIT_RETRY_DELAY,
+        }
+    }
+}
+
 pub struct StdioUpstream {
     namespace: String,
     command: String,
     args: Vec<String>,
     env: BTreeMap<String, String>,
+    timeouts: StdioUpstreamTimeouts,
     // Only one request can be in flight because stdin/stdout are a single ordered stream.
     session: Mutex<Option<StdioSession>>,
 }
@@ -45,11 +63,28 @@ impl StdioUpstream {
         args: Vec<String>,
         env: BTreeMap<String, String>,
     ) -> Self {
+        Self::new_with_timeouts(
+            namespace,
+            command,
+            args,
+            env,
+            StdioUpstreamTimeouts::default(),
+        )
+    }
+
+    pub fn new_with_timeouts(
+        namespace: impl Into<String>,
+        command: String,
+        args: Vec<String>,
+        env: BTreeMap<String, String>,
+        timeouts: StdioUpstreamTimeouts,
+    ) -> Self {
         Self {
             namespace: namespace.into(),
             command,
             args,
             env,
+            timeouts,
             session: Mutex::new(None),
         }
     }
@@ -128,7 +163,13 @@ impl StdioUpstream {
             "params": params,
         });
         write_json_line(&namespace, &mut session.stdin, &body).await?;
-        let rpc = read_response(&namespace, &mut session.stdout, request_id).await?;
+        let rpc = read_response(
+            &namespace,
+            &mut session.stdout,
+            request_id,
+            self.timeouts.request,
+        )
+        .await?;
 
         if let Some(error) = rpc.error {
             return Err(McpleaseError::UpstreamJsonRpc {
@@ -172,7 +213,13 @@ impl StdioUpstream {
             },
         });
         write_json_line(&namespace, &mut session.stdin, &body).await?;
-        let rpc = read_response(&namespace, &mut session.stdout, request_id).await?;
+        let rpc = read_response(
+            &namespace,
+            &mut session.stdout,
+            request_id,
+            self.timeouts.request,
+        )
+        .await?;
 
         if let Some(error) = rpc.error {
             return Err(McpleaseError::UpstreamJsonRpc {
@@ -187,7 +234,7 @@ impl StdioUpstream {
         });
         write_json_line(&namespace, &mut session.stdin, &notification).await?;
         // A few stdio servers need a moment after the notification before tools/list succeeds.
-        tokio::time::sleep(STDIO_INIT_RETRY_DELAY).await;
+        tokio::time::sleep(self.timeouts.init_retry_delay).await;
         Ok(())
     }
 
@@ -237,12 +284,13 @@ async fn read_response(
     namespace: &str,
     stdout: &mut BufReader<ChildStdout>,
     expected_id: u64,
+    request_timeout: Duration,
 ) -> Result<JsonRpcResponse> {
     let mut line = String::new();
 
     loop {
         line.clear();
-        let bytes = match timeout(STDIO_REQUEST_TIMEOUT, stdout.read_line(&mut line)).await {
+        let bytes = match timeout(request_timeout, stdout.read_line(&mut line)).await {
             Ok(Ok(bytes)) => bytes,
             Ok(Err(source)) => {
                 return Err(McpleaseError::UpstreamStdio {
@@ -255,7 +303,7 @@ async fn read_response(
                     namespace: namespace.to_string(),
                     message: format!(
                         "stdio request timed out waiting for response id {expected_id} after {}ms",
-                        STDIO_REQUEST_TIMEOUT.as_millis()
+                        request_timeout.as_millis()
                     ),
                 });
             }
@@ -335,7 +383,7 @@ impl UpstreamTransport for StdioUpstream {
                         "stdio upstream session not ready, resending initialized notification"
                     );
                     self.notify("notifications/initialized").await?;
-                    tokio::time::sleep(STDIO_INIT_RETRY_DELAY).await;
+                    tokio::time::sleep(self.timeouts.init_retry_delay).await;
                 }
                 Err(error) => return Err(error),
             }
@@ -389,7 +437,7 @@ impl UpstreamTransport for StdioUpstream {
         // Closing stdin is the polite shutdown signal for most stdio MCP servers.
         debug!(namespace = %namespace, "closed stdio upstream stdin");
 
-        match timeout(STDIO_SHUTDOWN_TIMEOUT, session._child.wait()).await {
+        match timeout(self.timeouts.shutdown, session._child.wait()).await {
             Ok(Ok(status)) => {
                 debug!(namespace = %namespace, ?status, "stdio upstream exited");
                 Ok(())

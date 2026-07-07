@@ -1,6 +1,9 @@
 use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::PathBuf};
 
-use mcplease::upstream::{stdio::StdioUpstream, UpstreamTransport};
+use mcplease::upstream::{
+    stdio::{StdioUpstream, StdioUpstreamTimeouts},
+    UpstreamTransport,
+};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -273,16 +276,21 @@ async fn stdio_upstream_restarts_and_retries_when_session_disappears() {
 
 #[tokio::test]
 async fn stdio_upstream_read_times_out_when_process_never_replies() {
-    let upstream = StdioUpstream::new(
+    let upstream = StdioUpstream::new_with_timeouts(
         "hang",
         "sh".to_string(),
         vec!["-c".to_string(), "while read line; do :; done".to_string()],
         BTreeMap::new(),
+        StdioUpstreamTimeouts {
+            request: std::time::Duration::from_millis(50),
+            shutdown: std::time::Duration::from_secs(5),
+            init_retry_delay: std::time::Duration::from_millis(1),
+        },
     );
 
     let started = std::time::Instant::now();
     let error = upstream.initialize().await.unwrap_err();
 
-    assert!(started.elapsed() < std::time::Duration::from_secs(31));
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
     assert!(error.to_string().contains("timed out"));
 }

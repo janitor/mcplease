@@ -435,13 +435,16 @@ async fn database_provider_refresh_times_out_slow_authorization_metadata() {
         })
         .unwrap();
 
-    let provider = DatabaseOAuthTokenProvider::new(file.path().to_path_buf());
+    let provider = DatabaseOAuthTokenProvider::new_with_http_timeout(
+        file.path().to_path_buf(),
+        Duration::from_millis(50),
+    );
     let started = Instant::now();
     let error = provider
         .bearer_token("gitlab", "https://gitlab.example.com/api/v4/mcp")
         .unwrap_err();
 
-    assert!(started.elapsed() < Duration::from_secs(31));
+    assert!(started.elapsed() < Duration::from_secs(1));
     assert!(error.to_string().contains("timed out"));
 }
 

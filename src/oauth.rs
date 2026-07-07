@@ -70,6 +70,7 @@ pub trait BearerTokenProvider: Send + Sync {
 
 pub struct DatabaseOAuthTokenProvider {
     path: PathBuf,
+    http_timeout: std::time::Duration,
 }
 
 const OAUTH_REFRESH_SKEW_SECONDS: i64 = 60;
@@ -183,7 +184,8 @@ pub async fn login_http_upstream(
         .and_then(|metadata| metadata.authorization_servers.first().cloned())
         .unwrap_or_else(|| upstream.url.clone());
     let authorization_server_metadata =
-        fetch_authorization_server_metadata(&client, &authorization_server).await?;
+        fetch_authorization_server_metadata(&client, &authorization_server, OAUTH_HTTP_TIMEOUT)
+            .await?;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|source| {
         McpleaseError::InvalidConfig(format!("failed to bind OAuth callback listener: {source}"))
@@ -365,6 +367,7 @@ async fn probe_oauth_challenge_url(
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream")
             .json(&body),
+        OAUTH_HTTP_TIMEOUT,
     )
     .await?;
     if response.status() != reqwest::StatusCode::UNAUTHORIZED {
@@ -382,7 +385,7 @@ async fn fetch_protected_resource_metadata_at(
     client: &reqwest::Client,
     metadata_url: &Url,
 ) -> Result<ProtectedResourceMetadata> {
-    send_oauth_request(client.get(metadata_url.clone()))
+    send_oauth_request(client.get(metadata_url.clone()), OAUTH_HTTP_TIMEOUT)
         .await?
         .error_for_status()
         .map_err(|source| McpleaseError::UpstreamHttp {
@@ -400,9 +403,10 @@ async fn fetch_protected_resource_metadata_at(
 async fn fetch_authorization_server_metadata(
     client: &reqwest::Client,
     authorization_server: &Url,
+    http_timeout: std::time::Duration,
 ) -> Result<AuthorizationServerMetadata> {
     let metadata_url = authorization_server_metadata_url(authorization_server);
-    send_oauth_request(client.get(metadata_url))
+    send_oauth_request(client.get(metadata_url), http_timeout)
         .await?
         .error_for_status()
         .map_err(|source| McpleaseError::UpstreamHttp {
@@ -431,7 +435,7 @@ async fn register_client(
             response_types: ["code"],
             token_endpoint_auth_method: "none",
         });
-    send_oauth_request(request)
+    send_oauth_request(request, OAUTH_HTTP_TIMEOUT)
         .await?
         .error_for_status()
         .map_err(|source| McpleaseError::UpstreamHttp {
@@ -531,19 +535,22 @@ async fn exchange_code(
         params.push(("client_secret", client_secret));
     }
 
-    send_oauth_request(client.post(exchange.token_endpoint.clone()).form(&params))
-        .await?
-        .error_for_status()
-        .map_err(|source| McpleaseError::UpstreamHttp {
-            namespace: "oauth".to_string(),
-            source,
-        })?
-        .json()
-        .await
-        .map_err(|source| McpleaseError::UpstreamHttp {
-            namespace: "oauth".to_string(),
-            source,
-        })
+    send_oauth_request(
+        client.post(exchange.token_endpoint.clone()).form(&params),
+        OAUTH_HTTP_TIMEOUT,
+    )
+    .await?
+    .error_for_status()
+    .map_err(|source| McpleaseError::UpstreamHttp {
+        namespace: "oauth".to_string(),
+        source,
+    })?
+    .json()
+    .await
+    .map_err(|source| McpleaseError::UpstreamHttp {
+        namespace: "oauth".to_string(),
+        source,
+    })
 }
 
 async fn refresh_access_token(
@@ -553,6 +560,7 @@ async fn refresh_access_token(
     client_secret: Option<&str>,
     refresh_token: &str,
     resource: &Url,
+    http_timeout: std::time::Duration,
 ) -> Result<TokenResponse> {
     let mut params = vec![
         ("grant_type", "refresh_token"),
@@ -564,23 +572,29 @@ async fn refresh_access_token(
         params.push(("client_secret", client_secret));
     }
 
-    send_oauth_request(client.post(token_endpoint.clone()).form(&params))
-        .await?
-        .error_for_status()
-        .map_err(|source| McpleaseError::UpstreamHttp {
-            namespace: "oauth".to_string(),
-            source,
-        })?
-        .json()
-        .await
-        .map_err(|source| McpleaseError::UpstreamHttp {
-            namespace: "oauth".to_string(),
-            source,
-        })
+    send_oauth_request(
+        client.post(token_endpoint.clone()).form(&params),
+        http_timeout,
+    )
+    .await?
+    .error_for_status()
+    .map_err(|source| McpleaseError::UpstreamHttp {
+        namespace: "oauth".to_string(),
+        source,
+    })?
+    .json()
+    .await
+    .map_err(|source| McpleaseError::UpstreamHttp {
+        namespace: "oauth".to_string(),
+        source,
+    })
 }
 
-async fn send_oauth_request(request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
-    match tokio::time::timeout(OAUTH_HTTP_TIMEOUT, request.send()).await {
+async fn send_oauth_request(
+    request: reqwest::RequestBuilder,
+    http_timeout: std::time::Duration,
+) -> Result<reqwest::Response> {
+    match tokio::time::timeout(http_timeout, request.send()).await {
         Ok(Ok(response)) => Ok(response),
         Ok(Err(source)) => Err(McpleaseError::UpstreamHttp {
             namespace: "oauth".to_string(),
@@ -588,7 +602,7 @@ async fn send_oauth_request(request: reqwest::RequestBuilder) -> Result<reqwest:
         }),
         Err(_) => Err(McpleaseError::InvalidConfig(format!(
             "OAuth HTTP request timed out after {}ms",
-            OAUTH_HTTP_TIMEOUT.as_millis()
+            http_timeout.as_millis()
         ))),
     }
 }
@@ -675,7 +689,14 @@ fn open_browser(url: &Url) {
 
 impl DatabaseOAuthTokenProvider {
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            http_timeout: OAUTH_HTTP_TIMEOUT,
+        }
+    }
+
+    pub fn new_with_http_timeout(path: PathBuf, http_timeout: std::time::Duration) -> Self {
+        Self { path, http_timeout }
     }
 }
 
@@ -698,7 +719,7 @@ impl BearerTokenProvider for DatabaseOAuthTokenProvider {
             return Ok(Some(token.access_token));
         };
 
-        let refreshed = refresh_token_sync(&token, &client, &refresh_token)?;
+        let refreshed = refresh_token_sync(&token, &client, &refresh_token, self.http_timeout)?;
         store.save(&refreshed)?;
         Ok(Some(refreshed.access_token))
     }
@@ -721,6 +742,7 @@ fn refresh_token_sync(
     token: &OAuthToken,
     client: &OAuthClient,
     refresh_token: &str,
+    http_timeout: std::time::Duration,
 ) -> Result<OAuthToken> {
     let token = token.clone();
     let client = client.clone();
@@ -734,7 +756,12 @@ fn refresh_token_sync(
                     "failed to create OAuth refresh runtime: {source}"
                 ))
             })?;
-        runtime.block_on(refresh_token_async(&token, &client, &refresh_token))
+        runtime.block_on(refresh_token_async(
+            &token,
+            &client,
+            &refresh_token,
+            http_timeout,
+        ))
     })
     .join()
     .map_err(|_| McpleaseError::InvalidConfig("OAuth refresh thread panicked".to_string()))?
@@ -744,6 +771,7 @@ async fn refresh_token_async(
     token: &OAuthToken,
     client: &OAuthClient,
     refresh_token: &str,
+    http_timeout: std::time::Duration,
 ) -> Result<OAuthToken> {
     let authorization_server = Url::parse(&token.authorization_server).map_err(|source| {
         McpleaseError::InvalidConfig(format!(
@@ -752,7 +780,8 @@ async fn refresh_token_async(
         ))
     })?;
     let http = reqwest::Client::new();
-    let metadata = fetch_authorization_server_metadata(&http, &authorization_server).await?;
+    let metadata =
+        fetch_authorization_server_metadata(&http, &authorization_server, http_timeout).await?;
     let response = refresh_access_token(
         &http,
         &metadata.token_endpoint,
@@ -765,6 +794,7 @@ async fn refresh_token_async(
                 token.namespace
             ))
         })?,
+        http_timeout,
     )
     .await?;
 

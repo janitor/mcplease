@@ -3,7 +3,10 @@ use std::{collections::BTreeMap, time::Duration};
 use mcplease::{
     oauth::{DatabaseOAuthTokenProvider, OAuthToken, OAuthTokenStore},
     storage::open_database,
-    upstream::{http::HttpUpstream, UpstreamTransport},
+    upstream::{
+        http::{HttpUpstream, HttpUpstreamTimeouts},
+        UpstreamTransport,
+    },
 };
 use serde_json::json;
 use tempfile::NamedTempFile;
@@ -295,16 +298,20 @@ async fn http_upstream_request_times_out_slow_response() {
         .mount(&server)
         .await;
 
-    let upstream = HttpUpstream::new(
+    let upstream = HttpUpstream::new_with_timeouts(
         "slow",
         format!("{}/mcp", server.uri()).parse().unwrap(),
         BTreeMap::new(),
+        HttpUpstreamTimeouts {
+            request: Duration::from_millis(50),
+            shutdown: Duration::from_secs(1),
+        },
     );
 
     let started = std::time::Instant::now();
     let error = upstream.initialize().await.unwrap_err();
 
-    assert!(started.elapsed() < Duration::from_secs(31));
+    assert!(started.elapsed() < Duration::from_secs(1));
     assert!(
         error.to_string().contains("timed out")
             || error.to_string().contains("operation timed out")
@@ -343,14 +350,18 @@ async fn http_upstream_shutdown_times_out_delayed_delete() {
         .mount(&server)
         .await;
 
-    let upstream = HttpUpstream::new(
+    let upstream = HttpUpstream::new_with_timeouts(
         "github",
         format!("{}/mcp", server.uri()).parse().unwrap(),
         BTreeMap::new(),
+        HttpUpstreamTimeouts {
+            request: Duration::from_secs(30),
+            shutdown: Duration::from_millis(50),
+        },
     );
 
     upstream.initialize().await.unwrap();
-    tokio::time::timeout(Duration::from_secs(2), upstream.shutdown())
+    tokio::time::timeout(Duration::from_secs(1), upstream.shutdown())
         .await
         .expect("shutdown should have its own timeout")
         .unwrap();
