@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use mcplease::{
     client_events::ClientEventHub,
-    config::{load_or_create_config, AppConfig, ServerConfig, StatsConfig, StorageConfig},
+    config::{
+        load_or_create_config, AppConfig, ServerConfig, StatsConfig, StorageConfig,
+        ToolSurfaceConfig, ToolSurfaceMode,
+    },
     config_path::resolve_data_path,
     reload::{
         manager::UpstreamManager,
@@ -31,6 +34,9 @@ fn empty_config() -> AppConfig {
                 &std::env::var("HOME").unwrap_or_else(|_| ".".to_string()),
             ),
         },
+        tool_surface: ToolSurfaceConfig {
+            mode: ToolSurfaceMode::Static,
+        },
         upstreams: Default::default(),
     }
 }
@@ -50,6 +56,7 @@ async fn reload_client_returns_report_json() {
         config_path.clone(),
         empty_config(),
         ClientEventHub::new(),
+        None,
     )));
 
     let socket_path = reload_socket_path(&config_path);

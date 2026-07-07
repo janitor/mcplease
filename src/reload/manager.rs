@@ -11,6 +11,7 @@ use crate::{
     registry::{discover_upstream, upstream_from_config},
     reload::diff::{plan_upstream_reload, UpstreamAction},
     router::ToolRouter,
+    tool_search::{rebuild_tool_search_index, ToolSearchIndex},
 };
 
 #[derive(Debug, Clone, Default, Serialize, serde::Deserialize)]
@@ -28,6 +29,7 @@ pub struct UpstreamManager {
     config_path: PathBuf,
     applied_config: AppConfig,
     events: ClientEventHub,
+    tool_search_index: Option<Arc<dyn ToolSearchIndex>>,
 }
 
 impl UpstreamManager {
@@ -36,12 +38,14 @@ impl UpstreamManager {
         config_path: PathBuf,
         applied_config: AppConfig,
         events: ClientEventHub,
+        tool_search_index: Option<Arc<dyn ToolSearchIndex>>,
     ) -> Self {
         Self {
             router,
             config_path,
             applied_config,
             events,
+            tool_search_index,
         }
     }
 
@@ -103,6 +107,15 @@ impl UpstreamManager {
             || !report.stopped.is_empty()
             || !report.restarted.is_empty();
         if catalog_changed {
+            if let Some(index) = &self.tool_search_index {
+                let documents = {
+                    let router = self.router.read().await;
+                    router.catalog().search_documents()
+                };
+                if let Err(error) = rebuild_tool_search_index(index.as_ref(), &documents) {
+                    warn!(error = %error, "failed to rebuild tool search index after reload");
+                }
+            }
             self.events.broadcast_tools_list_changed().await;
         }
 
