@@ -38,12 +38,38 @@ struct Cli {
 enum Command {
     /// Manage upstream authentication
     Auth(AuthArgs),
+    /// Call local mcplease helper commands
+    Call(CallArgs),
     /// Toggle upstream MCP servers in config
     Tui(TuiArgs),
     /// Edit config in $EDITOR
     Edit(EditArgs),
     /// Apply config changes to a running daemon
     Reload(ReloadArgs),
+}
+
+#[derive(Debug, Parser)]
+struct CallArgs {
+    #[command(subcommand)]
+    command: CallCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum CallCommand {
+    /// Search the local tool-search index
+    ToolSearch(CallToolSearchArgs),
+}
+
+#[derive(Debug, Parser)]
+struct CallToolSearchArgs {
+    #[arg(long)]
+    query: String,
+
+    #[arg(long, default_value_t = 8)]
+    limit: usize,
+
+    #[arg(long)]
+    config: Option<PathBuf>,
 }
 
 #[derive(Debug, Parser)]
@@ -125,10 +151,26 @@ async fn main() -> anyhow::Result<()> {
     match cli.command {
         None => run_serve(cli.serve).await,
         Some(Command::Auth(args)) => run_auth(args).await,
+        Some(Command::Call(args)) => run_call(args),
         Some(Command::Tui(args)) => run_tui(args),
         Some(Command::Edit(args)) => run_edit(args),
         Some(Command::Reload(args)) => run_reload(args).await,
     }
+}
+
+fn run_call(args: CallArgs) -> anyhow::Result<()> {
+    match args.command {
+        CallCommand::ToolSearch(args) => run_call_tool_search(args),
+    }
+}
+
+fn run_call_tool_search(args: CallToolSearchArgs) -> anyhow::Result<()> {
+    let config_path = resolve_from_process(args.config);
+    let config = load_or_create_config(&config_path)?;
+    let index = SqliteFtsToolSearchIndex::new(config.storage.path);
+    let hits = index.search(&args.query, args.limit)?;
+    println!("{}", serde_json::to_string_pretty(&hits)?);
+    Ok(())
 }
 
 async fn run_auth(args: AuthArgs) -> anyhow::Result<()> {

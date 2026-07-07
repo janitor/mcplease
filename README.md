@@ -78,6 +78,12 @@ Search mode exposes:
 
 The search backend is internal. The first implementation uses the local SQLite storage database with FTS5/BM25 and rebuilds the index after startup discovery and hot reload.
 
+To inspect the local tool-search index directly:
+
+```bash
+mcplease call tool-search --query "github repositories"
+```
+
 ## Logs
 
 By default, `mcplease` logs at `info` level unless `RUST_LOG` is set.
