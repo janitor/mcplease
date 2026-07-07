@@ -39,6 +39,7 @@ use crate::{
 };
 
 const UNKNOWN_CLIENT: &str = "unknown";
+const GATEWAY_NAMESPACE: &str = "mcplease";
 
 #[derive(Clone)]
 struct AppState {
@@ -202,7 +203,9 @@ async fn handle_mcp_post(
                 }
             }
 
-            call_real_tool(id, name.to_string(), arguments, &client_name, &state).await
+            call_real_tool(id, name.to_string(), arguments, &client_name, &state)
+                .await
+                .response
         }
         other => {
             warn!(method = %other, "unknown mcp method");
@@ -234,9 +237,19 @@ async fn handle_gateway_tool_call(
 ) -> Option<Response> {
     match name {
         SEARCH_TOOLS_NAME => {
+            let started = Instant::now();
             let args = match parse_search_tools_arguments(&arguments) {
                 Ok(args) => args,
                 Err(error) => {
+                    record_tool_call(
+                        &state.stats,
+                        client_name,
+                        SEARCH_TOOLS_NAME,
+                        GATEWAY_NAMESPACE,
+                        started.elapsed(),
+                        false,
+                        Some(error.to_string()),
+                    );
                     return Some(json_response(crate::mcp::error(
                         id,
                         -32602,
@@ -245,37 +258,75 @@ async fn handle_gateway_tool_call(
                 }
             };
             let Some(index) = state.surface.search_index() else {
+                record_tool_call(
+                    &state.stats,
+                    client_name,
+                    SEARCH_TOOLS_NAME,
+                    GATEWAY_NAMESPACE,
+                    started.elapsed(),
+                    false,
+                    Some("tool search is not enabled".to_string()),
+                );
                 return Some(json_response(crate::mcp::error(
                     id,
                     -32000,
                     "tool search is not enabled",
                 )));
             };
-            let result =
+            let (result, stats_success, error_message) =
                 match tokio::task::spawn_blocking(move || index.search(&args.query, args.limit))
                     .await
                 {
                     Ok(Ok(hits)) => {
                         let text = serde_json::to_string_pretty(&hits)
                             .unwrap_or_else(|_| "[]".to_string());
-                        json!({
-                            "content": [{
-                                "type": "text",
-                                "text": text
-                            }],
-                            "structuredContent": {"tools": hits},
-                            "isError": false
-                        })
+                        (
+                            json!({
+                                "content": [{
+                                    "type": "text",
+                                    "text": text
+                                }],
+                                "structuredContent": {"tools": hits},
+                                "isError": false
+                            }),
+                            true,
+                            None,
+                        )
                     }
-                    Ok(Err(error)) => tool_error_result(error.to_string()),
-                    Err(error) => tool_error_result(format!("tool search task failed: {error}")),
+                    Ok(Err(error)) => {
+                        let message = error.to_string();
+                        (tool_error_result(message.clone()), false, Some(message))
+                    }
+                    Err(error) => {
+                        let message = format!("tool search task failed: {error}");
+                        (tool_error_result(message.clone()), false, Some(message))
+                    }
                 };
+            record_tool_call(
+                &state.stats,
+                client_name,
+                SEARCH_TOOLS_NAME,
+                GATEWAY_NAMESPACE,
+                started.elapsed(),
+                stats_success,
+                error_message,
+            );
             Some(json_response(success(id, result)))
         }
         DESCRIBE_TOOLS_NAME => {
+            let started = Instant::now();
             let args = match parse_describe_tools_arguments(&arguments) {
                 Ok(args) => args,
                 Err(error) => {
+                    record_tool_call(
+                        &state.stats,
+                        client_name,
+                        DESCRIBE_TOOLS_NAME,
+                        GATEWAY_NAMESPACE,
+                        started.elapsed(),
+                        false,
+                        Some(error.to_string()),
+                    );
                     return Some(json_response(crate::mcp::error(
                         id,
                         -32602,
@@ -292,12 +343,31 @@ async fn handle_gateway_tool_call(
                     .filter(|tool| args.names.contains(&tool.name))
                     .collect::<Vec<_>>()
             };
+            record_tool_call(
+                &state.stats,
+                client_name,
+                DESCRIBE_TOOLS_NAME,
+                GATEWAY_NAMESPACE,
+                started.elapsed(),
+                true,
+                None,
+            );
             Some(json_response(success(id, json!({ "tools": tools }))))
         }
         CALL_TOOL_NAME => {
+            let started = Instant::now();
             let args = match parse_call_tool_arguments(&arguments) {
                 Ok(args) => args,
                 Err(error) => {
+                    record_tool_call(
+                        &state.stats,
+                        client_name,
+                        CALL_TOOL_NAME,
+                        GATEWAY_NAMESPACE,
+                        started.elapsed(),
+                        false,
+                        Some(error.to_string()),
+                    );
                     return Some(json_response(crate::mcp::error(
                         id,
                         -32602,
@@ -305,10 +375,26 @@ async fn handle_gateway_tool_call(
                     )));
                 }
             };
-            Some(call_real_tool(id, args.name, args.arguments, client_name, state).await)
+            let outcome = call_real_tool(id, args.name, args.arguments, client_name, state).await;
+            record_tool_call(
+                &state.stats,
+                client_name,
+                CALL_TOOL_NAME,
+                GATEWAY_NAMESPACE,
+                started.elapsed(),
+                outcome.success,
+                outcome.error_message.clone(),
+            );
+            Some(outcome.response)
         }
         _ => None,
     }
+}
+
+struct ToolCallResponse {
+    response: Response,
+    success: bool,
+    error_message: Option<String>,
 }
 
 async fn call_real_tool(
@@ -317,10 +403,15 @@ async fn call_real_tool(
     arguments: Value,
     client_name: &str,
     state: &AppState,
-) -> Response {
+) -> ToolCallResponse {
     if tool_disabled_in_storage(state.storage_path.clone(), name.clone()).await {
         warn!(tool = %name, "disabled tool call rejected");
-        return json_response(error(id, -32000, format!("tool disabled: {name}")));
+        let error_message = format!("tool disabled: {name}");
+        return ToolCallResponse {
+            response: json_response(error(id, -32000, error_message.clone())),
+            success: false,
+            error_message: Some(error_message),
+        };
     }
 
     let namespace = tool_namespace(&name);
@@ -349,10 +440,15 @@ async fn call_real_tool(
                 true,
                 None,
             );
-            json_response(success(id, result))
+            ToolCallResponse {
+                response: json_response(success(id, result)),
+                success: true,
+                error_message: None,
+            }
         }
         Err(err) => {
             warn!(tool = %name, error = %err, "tools/call failed");
+            let error_message = err.to_string();
             record_tool_call(
                 &state.stats,
                 client_name,
@@ -360,9 +456,13 @@ async fn call_real_tool(
                 &namespace,
                 started.elapsed(),
                 false,
-                Some(err.to_string()),
+                Some(error_message.clone()),
             );
-            json_response(success(id, tool_error_result(err.to_string())))
+            ToolCallResponse {
+                response: json_response(success(id, tool_error_result(error_message.clone()))),
+                success: false,
+                error_message: Some(error_message),
+            }
         }
     }
 }

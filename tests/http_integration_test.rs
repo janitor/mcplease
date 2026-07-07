@@ -7,8 +7,8 @@ use axum::{
 use mcplease::{
     client_events::ClientEventHub,
     config::{
-        AppConfig, HttpUpstreamConfig, ServerConfig, StatsConfig, StorageConfig,
-        ToolSurfaceConfig, ToolSurfaceMode, UpstreamConfig,
+        AppConfig, HttpUpstreamConfig, ServerConfig, StatsConfig, StorageConfig, ToolSurfaceConfig,
+        ToolSurfaceMode, UpstreamConfig,
     },
     config_path::resolve_data_path,
     oauth::{OAuthToken, OAuthTokenStore},

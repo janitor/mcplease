@@ -711,6 +711,113 @@ async fn search_gateway_finds_describes_and_calls_real_tool() {
     assert_eq!(*fake.calls.lock().await, 1);
 }
 
+#[tokio::test]
+async fn search_gateway_calls_are_recorded_in_stats() {
+    let fake: BoxedUpstream = Arc::new(FakeUpstream::default());
+    let mut upstreams = BTreeMap::new();
+    upstreams.insert("github".to_string(), fake);
+
+    let mut tool = tool("search_repositories");
+    tool.description = Some("Search GitHub repositories by keyword".to_string());
+
+    let mut catalog = ToolCatalog::default();
+    catalog.add_upstream_tools("github", vec![tool]).unwrap();
+    let router = ToolRouter::new(catalog, upstreams);
+
+    let file = NamedTempFile::new().unwrap();
+    let index = SqliteFtsToolSearchIndex::new(file.path().to_path_buf());
+    mcplease::tool_search::rebuild_tool_search_index(&index, &router.catalog().search_documents())
+        .unwrap();
+    let recorder = StatsRecorder::open(file.path()).unwrap();
+    let stats = recorder.sender();
+
+    let service = app(
+        Arc::new(RwLock::new(router)),
+        ClientSessions::new(),
+        Some(stats),
+        Some(file.path().to_path_buf()),
+        ClientEventHub::new(),
+        ToolSurface::Search {
+            index: Arc::new(index),
+        },
+    );
+
+    service
+        .clone()
+        .oneshot(rpc(
+            "tools/call",
+            json!({
+                "name": "mcplease_search_tools",
+                "arguments": {"query": "github repositories"}
+            }),
+        ))
+        .await
+        .unwrap();
+    service
+        .clone()
+        .oneshot(rpc(
+            "tools/call",
+            json!({
+                "name": "mcplease_describe_tools",
+                "arguments": {"names": ["github_search_repositories"]}
+            }),
+        ))
+        .await
+        .unwrap();
+    service
+        .oneshot(rpc(
+            "tools/call",
+            json!({
+                "name": "mcplease_call_tool",
+                "arguments": {
+                    "name": "github_search_repositories",
+                    "arguments": {}
+                }
+            }),
+        ))
+        .await
+        .unwrap();
+    recorder.shutdown();
+
+    let connection = rusqlite::Connection::open(file.path()).unwrap();
+    let mut statement = connection
+        .prepare("SELECT namespace, tool_name, success FROM tool_calls ORDER BY id")
+        .unwrap();
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+        .unwrap()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .unwrap();
+
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "mcplease".to_string(),
+                "mcplease_search_tools".to_string(),
+                1
+            ),
+            (
+                "mcplease".to_string(),
+                "mcplease_describe_tools".to_string(),
+                1
+            ),
+            (
+                "github".to_string(),
+                "github_search_repositories".to_string(),
+                1
+            ),
+            ("mcplease".to_string(), "mcplease_call_tool".to_string(), 1),
+        ]
+    );
+}
+
 fn rpc(method: &str, params: Value) -> Request<Body> {
     rpc_at("/mcp", method, params)
 }

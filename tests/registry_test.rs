@@ -10,8 +10,8 @@ use std::{
 use async_trait::async_trait;
 use mcplease::{
     config::{
-        AppConfig, HttpUpstreamConfig, ServerConfig, StatsConfig, StorageConfig,
-        ToolSurfaceConfig, ToolSurfaceMode, UpstreamConfig,
+        AppConfig, HttpUpstreamConfig, ServerConfig, StatsConfig, StorageConfig, ToolSurfaceConfig,
+        ToolSurfaceMode, UpstreamConfig,
     },
     config_path::resolve_data_path,
     error::{McpleaseError, Result},
