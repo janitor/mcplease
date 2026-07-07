@@ -685,12 +685,18 @@ async fn search_gateway_finds_describes_and_calls_real_tool() {
         .await
         .unwrap();
     let describe_value: Value = serde_json::from_slice(&describe_body).unwrap();
+    assert_eq!(describe_value["result"]["isError"], false);
+    assert!(describe_value["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("github_search_repositories"));
     assert_eq!(
-        describe_value["result"]["tools"][0]["name"],
+        describe_value["result"]["structuredContent"]["tools"][0]["name"],
         "github_search_repositories"
     );
     assert_eq!(
-        describe_value["result"]["tools"][0]["inputSchema"]["properties"]["query"]["type"],
+        describe_value["result"]["structuredContent"]["tools"][0]["inputSchema"]["properties"]
+            ["query"]["type"],
         "string"
     );
 

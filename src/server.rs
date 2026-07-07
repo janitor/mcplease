@@ -352,7 +352,18 @@ async fn handle_gateway_tool_call(
                 true,
                 None,
             );
-            Some(json_response(success(id, json!({ "tools": tools }))))
+            let text = serde_json::to_string_pretty(&tools).unwrap_or_else(|_| "[]".to_string());
+            Some(json_response(success(
+                id,
+                json!({
+                    "content": [{
+                        "type": "text",
+                        "text": text
+                    }],
+                    "structuredContent": {"tools": tools},
+                    "isError": false
+                }),
+            )))
         }
         CALL_TOOL_NAME => {
             let started = Instant::now();
