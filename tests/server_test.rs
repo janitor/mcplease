@@ -604,9 +604,9 @@ async fn mcp_search_tools_list_returns_only_gateway_tools() {
     assert_eq!(
         names,
         vec![
-            "mcplease_search_tools".to_string(),
-            "mcplease_describe_tools".to_string(),
-            "mcplease_call_tool".to_string()
+            "search_tools".to_string(),
+            "describe_tools".to_string(),
+            "call_tool".to_string()
         ]
     );
 }
@@ -679,7 +679,7 @@ async fn search_gateway_finds_describes_and_calls_real_tool() {
             "/mcp/search",
             "tools/call",
             json!({
-                "name": "mcplease_search_tools",
+                "name": "search_tools",
                 "arguments": {"query": "find github repositories", "limit": 5}
             }),
         ))
@@ -700,7 +700,7 @@ async fn search_gateway_finds_describes_and_calls_real_tool() {
             "/mcp/search",
             "tools/call",
             json!({
-                "name": "mcplease_describe_tools",
+                "name": "describe_tools",
                 "arguments": {"names": ["github_search_repositories"]}
             }),
         ))
@@ -730,7 +730,7 @@ async fn search_gateway_finds_describes_and_calls_real_tool() {
             "/mcp/search",
             "tools/call",
             json!({
-                "name": "mcplease_call_tool",
+                "name": "call_tool",
                 "arguments": {
                     "name": "github_search_repositories",
                     "arguments": {"query": "mcplease"}
@@ -778,7 +778,7 @@ async fn search_gateway_calls_are_recorded_in_stats() {
             "/mcp/search",
             "tools/call",
             json!({
-                "name": "mcplease_search_tools",
+                "name": "search_tools",
                 "arguments": {"query": "github repositories"}
             }),
         ))
@@ -790,7 +790,7 @@ async fn search_gateway_calls_are_recorded_in_stats() {
             "/mcp/search",
             "tools/call",
             json!({
-                "name": "mcplease_describe_tools",
+                "name": "describe_tools",
                 "arguments": {"names": ["github_search_repositories"]}
             }),
         ))
@@ -801,7 +801,7 @@ async fn search_gateway_calls_are_recorded_in_stats() {
             "/mcp/search",
             "tools/call",
             json!({
-                "name": "mcplease_call_tool",
+                "name": "call_tool",
                 "arguments": {
                     "name": "github_search_repositories",
                     "arguments": {}
@@ -831,14 +831,10 @@ async fn search_gateway_calls_are_recorded_in_stats() {
     assert_eq!(
         rows,
         vec![
+            ("search".to_string(), "search_tools".to_string(), 1),
             (
-                "mcplease".to_string(),
-                "mcplease_search_tools".to_string(),
-                1
-            ),
-            (
-                "mcplease".to_string(),
-                "mcplease_describe_tools".to_string(),
+                "describe".to_string(),
+                "describe_tools".to_string(),
                 1
             ),
             (
@@ -846,7 +842,7 @@ async fn search_gateway_calls_are_recorded_in_stats() {
                 "github_search_repositories".to_string(),
                 1
             ),
-            ("mcplease".to_string(), "mcplease_call_tool".to_string(), 1),
+            ("call".to_string(), "call_tool".to_string(), 1),
         ]
     );
 }

@@ -40,7 +40,6 @@ use crate::{
 };
 
 const UNKNOWN_CLIENT: &str = "unknown";
-const GATEWAY_NAMESPACE: &str = "mcplease";
 
 #[derive(Clone)]
 struct AppState {
@@ -259,6 +258,7 @@ async fn handle_gateway_tool_call(
     match name {
         SEARCH_TOOLS_NAME => {
             let started = Instant::now();
+            let namespace = tool_namespace(SEARCH_TOOLS_NAME);
             let args = match parse_search_tools_arguments(&arguments) {
                 Ok(args) => args,
                 Err(error) => {
@@ -266,7 +266,7 @@ async fn handle_gateway_tool_call(
                         &state.stats,
                         client_name,
                         SEARCH_TOOLS_NAME,
-                        GATEWAY_NAMESPACE,
+                        &namespace,
                         started.elapsed(),
                         false,
                         Some(error.to_string()),
@@ -283,7 +283,7 @@ async fn handle_gateway_tool_call(
                     &state.stats,
                     client_name,
                     SEARCH_TOOLS_NAME,
-                    GATEWAY_NAMESPACE,
+                    &namespace,
                     started.elapsed(),
                     false,
                     Some("tool search is not enabled".to_string()),
@@ -327,7 +327,7 @@ async fn handle_gateway_tool_call(
                 &state.stats,
                 client_name,
                 SEARCH_TOOLS_NAME,
-                GATEWAY_NAMESPACE,
+                &namespace,
                 started.elapsed(),
                 stats_success,
                 error_message,
@@ -336,6 +336,7 @@ async fn handle_gateway_tool_call(
         }
         DESCRIBE_TOOLS_NAME => {
             let started = Instant::now();
+            let namespace = tool_namespace(DESCRIBE_TOOLS_NAME);
             let args = match parse_describe_tools_arguments(&arguments) {
                 Ok(args) => args,
                 Err(error) => {
@@ -343,7 +344,7 @@ async fn handle_gateway_tool_call(
                         &state.stats,
                         client_name,
                         DESCRIBE_TOOLS_NAME,
-                        GATEWAY_NAMESPACE,
+                        &namespace,
                         started.elapsed(),
                         false,
                         Some(error.to_string()),
@@ -368,7 +369,7 @@ async fn handle_gateway_tool_call(
                 &state.stats,
                 client_name,
                 DESCRIBE_TOOLS_NAME,
-                GATEWAY_NAMESPACE,
+                &namespace,
                 started.elapsed(),
                 true,
                 None,
@@ -388,6 +389,7 @@ async fn handle_gateway_tool_call(
         }
         CALL_TOOL_NAME => {
             let started = Instant::now();
+            let namespace = tool_namespace(CALL_TOOL_NAME);
             let args = match parse_call_tool_arguments(&arguments) {
                 Ok(args) => args,
                 Err(error) => {
@@ -395,7 +397,7 @@ async fn handle_gateway_tool_call(
                         &state.stats,
                         client_name,
                         CALL_TOOL_NAME,
-                        GATEWAY_NAMESPACE,
+                        &namespace,
                         started.elapsed(),
                         false,
                         Some(error.to_string()),
@@ -412,7 +414,7 @@ async fn handle_gateway_tool_call(
                 &state.stats,
                 client_name,
                 CALL_TOOL_NAME,
-                GATEWAY_NAMESPACE,
+                &namespace,
                 started.elapsed(),
                 outcome.success,
                 outcome.error_message.clone(),

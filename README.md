@@ -71,9 +71,9 @@ http://127.0.0.1:7331/mcp/search
 
 Search mode exposes:
 
-- `mcplease_search_tools`: search the hidden tool catalog and return compact candidates.
-- `mcplease_describe_tools`: return full definitions and input schemas for exact tool names.
-- `mcplease_call_tool`: call a real upstream tool by exact exposed name.
+- `search_tools`: search the hidden tool catalog and return compact candidates.
+- `describe_tools`: return full definitions and input schemas for exact tool names.
+- `call_tool`: call a real upstream tool by exact exposed name.
 
 The search backend is internal. It uses the local SQLite storage database with FTS5/BM25 and rebuilds the index after startup discovery and hot reload.
 

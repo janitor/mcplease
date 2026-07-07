@@ -8,9 +8,9 @@ use crate::{
     tool_search::ToolSearchIndex,
 };
 
-pub const SEARCH_TOOLS_NAME: &str = "mcplease_search_tools";
-pub const DESCRIBE_TOOLS_NAME: &str = "mcplease_describe_tools";
-pub const CALL_TOOL_NAME: &str = "mcplease_call_tool";
+pub const SEARCH_TOOLS_NAME: &str = "search_tools";
+pub const DESCRIBE_TOOLS_NAME: &str = "describe_tools";
+pub const CALL_TOOL_NAME: &str = "call_tool";
 
 #[derive(Clone)]
 pub enum ToolSurface {
@@ -67,12 +67,12 @@ pub fn parse_search_tools_arguments(value: &Value) -> Result<SearchToolsArgs> {
     let query = value
         .get("query")
         .and_then(Value::as_str)
-        .ok_or_else(|| McpleaseError::InvalidConfig("mcplease_search_tools requires query".into()))?
+        .ok_or_else(|| McpleaseError::InvalidConfig("search_tools requires query".into()))?
         .trim()
         .to_string();
     if query.is_empty() {
         return Err(McpleaseError::InvalidConfig(
-            "mcplease_search_tools query cannot be empty".into(),
+            "search_tools query cannot be empty".into(),
         ));
     }
     let limit = value
@@ -88,12 +88,12 @@ pub fn parse_describe_tools_arguments(value: &Value) -> Result<DescribeToolsArgs
         .get("names")
         .and_then(Value::as_array)
         .ok_or_else(|| {
-            McpleaseError::InvalidConfig("mcplease_describe_tools requires names".into())
+            McpleaseError::InvalidConfig("describe_tools requires names".into())
         })?
         .iter()
         .map(|value| {
             value.as_str().map(str::to_string).ok_or_else(|| {
-                McpleaseError::InvalidConfig("mcplease_describe_tools names must be strings".into())
+                McpleaseError::InvalidConfig("describe_tools names must be strings".into())
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -104,7 +104,7 @@ pub fn parse_call_tool_arguments(value: &Value) -> Result<CallToolArgs> {
     let name = value
         .get("name")
         .and_then(Value::as_str)
-        .ok_or_else(|| McpleaseError::InvalidConfig("mcplease_call_tool requires name".into()))?
+        .ok_or_else(|| McpleaseError::InvalidConfig("call_tool requires name".into()))?
         .to_string();
     let arguments = value.get("arguments").cloned().unwrap_or_else(|| json!({}));
     Ok(CallToolArgs { name, arguments })
@@ -142,7 +142,7 @@ fn describe_tools_definition() -> Tool {
     Tool {
         name: DESCRIBE_TOOLS_NAME.to_string(),
         title: Some("Describe MCP tools".to_string()),
-        description: Some("Return full tool definitions, including input schemas, for specific tool names found with mcplease_search_tools.".to_string()),
+        description: Some("Return full tool definitions, including input schemas, for specific tool names found with search_tools.".to_string()),
         input_schema: json!({
             "type": "object",
             "properties": {

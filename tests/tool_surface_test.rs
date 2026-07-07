@@ -30,11 +30,7 @@ fn gateway_tools_are_small_and_stable() {
 
     assert_eq!(
         names,
-        vec![
-            "mcplease_search_tools",
-            "mcplease_describe_tools",
-            "mcplease_call_tool"
-        ]
+        vec!["search_tools", "describe_tools", "call_tool"]
     );
     assert!(tools.iter().all(|tool| tool
         .input_schema
@@ -59,7 +55,7 @@ fn search_surface_replaces_real_tools_with_gateway_tools() {
     let visible = surface.visible_tools(vec![Tool::new("github_search")]);
 
     assert_eq!(visible.len(), 3);
-    assert_eq!(visible[0].name, "mcplease_search_tools");
+    assert_eq!(visible[0].name, "search_tools");
 }
 
 #[test]
