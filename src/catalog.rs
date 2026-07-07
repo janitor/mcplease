@@ -11,6 +11,7 @@ use regex::Regex;
 use crate::{
     error::{McpleaseError, Result},
     mcp::Tool,
+    tool_search::ToolSearchDocument,
 };
 
 pub fn rewrite_tool_references(
@@ -117,6 +118,23 @@ impl ToolCatalog {
 
     pub fn list_tools(&self) -> Vec<Tool> {
         self.exposed.values().cloned().collect()
+    }
+
+    pub fn search_documents(&self) -> Vec<ToolSearchDocument> {
+        self.exposed
+            .iter()
+            .filter_map(|(exposed_name, tool)| {
+                let mapping = self.mappings.get(exposed_name)?;
+                Some(ToolSearchDocument {
+                    exposed_name: exposed_name.clone(),
+                    namespace: mapping.namespace.clone(),
+                    original_name: mapping.original_name.clone(),
+                    title: tool.title.clone(),
+                    description: tool.description.clone(),
+                    input_schema: tool.input_schema.clone(),
+                })
+            })
+            .collect()
     }
 
     pub fn resolve(&self, exposed_name: &str) -> Result<ToolMapping> {

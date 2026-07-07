@@ -1,0 +1,76 @@
+use mcplease::{
+    storage::open_database,
+    tool_search::{
+        rebuild_tool_search_index, SqliteFtsToolSearchIndex, ToolSearchDocument, ToolSearchIndex,
+    },
+};
+use serde_json::json;
+use tempfile::NamedTempFile;
+
+fn doc(name: &str, description: &str) -> ToolSearchDocument {
+    ToolSearchDocument {
+        exposed_name: name.to_string(),
+        namespace: name.split_once('_').unwrap().0.to_string(),
+        original_name: name.split_once('_').unwrap().1.to_string(),
+        title: None,
+        description: Some(description.to_string()),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Search query text"
+                }
+            }
+        }),
+    }
+}
+
+#[test]
+fn sqlite_fts_index_returns_bm25_ranked_tools() {
+    let file = NamedTempFile::new().unwrap();
+    let connection = open_database(file.path()).unwrap();
+    drop(connection);
+
+    let index = SqliteFtsToolSearchIndex::new(file.path().to_path_buf());
+    index
+        .rebuild(&[
+            doc(
+                "github_search_repositories",
+                "Search GitHub repositories by query",
+            ),
+            doc("slack_send_message", "Send a message to a Slack channel"),
+        ])
+        .unwrap();
+
+    let hits = index.search("github repository search", 5).unwrap();
+
+    assert_eq!(hits[0].exposed_name, "github_search_repositories");
+    assert_eq!(hits[0].namespace, "github");
+    assert!(hits[0].score.is_finite());
+}
+
+#[test]
+fn rebuild_tool_search_index_replaces_old_documents() {
+    let file = NamedTempFile::new().unwrap();
+    let connection = open_database(file.path()).unwrap();
+    drop(connection);
+
+    let index = SqliteFtsToolSearchIndex::new(file.path().to_path_buf());
+    rebuild_tool_search_index(
+        &index,
+        &[doc(
+            "github_search_repositories",
+            "Search GitHub repositories",
+        )],
+    )
+    .unwrap();
+    rebuild_tool_search_index(&index, &[doc("slack_send_message", "Send Slack messages")])
+        .unwrap();
+
+    assert!(index.search("github", 5).unwrap().is_empty());
+    assert_eq!(
+        index.search("slack", 5).unwrap()[0].exposed_name,
+        "slack_send_message"
+    );
+}
