@@ -16,6 +16,7 @@ use mcplease::{
     mcp::Tool,
     reload::manager::UpstreamManager,
     router::ToolRouter,
+    tool_search::{SqliteFtsToolSearchIndex, ToolSearchIndex},
     upstream::{BoxedUpstream, UpstreamTransport},
 };
 use serde_json::{json, Value};
@@ -111,6 +112,7 @@ upstreams:
         config_path.clone(),
         config,
         ClientEventHub::new(),
+        None,
     );
 
     set_upstream_enabled(&config_path, "github", false).unwrap();
@@ -157,6 +159,7 @@ upstreams:
         config_path.clone(),
         config,
         ClientEventHub::new(),
+        None,
     );
 
     set_upstream_enabled(&config_path, "github", false).unwrap();
@@ -197,8 +200,13 @@ upstreams: {}
         ToolCatalog::default(),
         BTreeMap::new(),
     )));
-    let mut manager =
-        UpstreamManager::new(router, config_path.clone(), config, ClientEventHub::new());
+    let mut manager = UpstreamManager::new(
+        router,
+        config_path.clone(),
+        config,
+        ClientEventHub::new(),
+        None,
+    );
 
     std::fs::write(
         &config_path,
@@ -247,8 +255,13 @@ upstreams:
         catalog,
         BTreeMap::from([("github".to_string(), upstream)]),
     )));
-    let mut manager =
-        UpstreamManager::new(router.clone(), config_path.clone(), config, events.clone());
+    let mut manager = UpstreamManager::new(
+        router.clone(),
+        config_path.clone(),
+        config,
+        events.clone(),
+        None,
+    );
 
     set_upstream_enabled(&config_path, "github", false).unwrap();
 
@@ -258,4 +271,60 @@ upstreams:
     let message: serde_json::Value =
         serde_json::from_str(&rx.recv().await.expect("notification")).unwrap();
     assert_eq!(message["method"], "notifications/tools/list_changed");
+}
+
+#[tokio::test]
+async fn reload_rebuilds_tool_search_index_after_catalog_change() {
+    let temp = tempfile::tempdir().unwrap();
+    let config_path = temp.path().join("config.yaml");
+    let storage_path = temp.path().join("mcplease.db");
+    let yaml = format!(
+        r#"
+version: 1
+server:
+  listen: 127.0.0.1:7331
+storage:
+  path: {}
+upstreams:
+  github:
+    transport: http
+    url: http://127.0.0.1:3101/mcp
+"#,
+        storage_path.display()
+    );
+    std::fs::write(&config_path, yaml).unwrap();
+
+    let config = load_config(&config_path).unwrap();
+    let upstream: BoxedUpstream = Arc::new(ShutdownCountingUpstream {
+        shutdown_calls: Arc::new(AtomicUsize::new(0)),
+    });
+    let mut catalog = ToolCatalog::default();
+    catalog
+        .add_upstream_tools("github", vec![Tool::new("search")])
+        .unwrap();
+    let router = Arc::new(RwLock::new(ToolRouter::new(
+        catalog,
+        BTreeMap::from([("github".to_string(), upstream)]),
+    )));
+    let index = SqliteFtsToolSearchIndex::new(storage_path);
+    index
+        .rebuild(&router.read().await.catalog().search_documents())
+        .unwrap();
+    assert_eq!(
+        index.search("github search", 5).unwrap()[0].exposed_name,
+        "github_search"
+    );
+
+    let mut manager = UpstreamManager::new(
+        router,
+        config_path.clone(),
+        config,
+        ClientEventHub::new(),
+        Some(Arc::new(index.clone())),
+    );
+
+    set_upstream_enabled(&config_path, "github", false).unwrap();
+    manager.apply_reload().await.unwrap();
+
+    assert!(index.search("github search", 5).unwrap().is_empty());
 }

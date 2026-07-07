@@ -10,7 +10,8 @@ use std::{
 use async_trait::async_trait;
 use mcplease::{
     config::{
-        AppConfig, HttpUpstreamConfig, ServerConfig, StatsConfig, StorageConfig, UpstreamConfig,
+        AppConfig, HttpUpstreamConfig, ServerConfig, StatsConfig, StorageConfig,
+        ToolSurfaceConfig, ToolSurfaceMode, UpstreamConfig,
     },
     config_path::resolve_data_path,
     error::{McpleaseError, Result},
@@ -91,6 +92,12 @@ fn test_storage_config() -> StorageConfig {
     }
 }
 
+fn test_tool_surface_config() -> ToolSurfaceConfig {
+    ToolSurfaceConfig {
+        mode: ToolSurfaceMode::Static,
+    }
+}
+
 #[tokio::test]
 async fn discovery_omits_failed_upstreams_but_keeps_healthy_ones() {
     let config = AppConfig {
@@ -100,6 +107,7 @@ async fn discovery_omits_failed_upstreams_but_keeps_healthy_ones() {
         },
         storage: test_storage_config(),
         stats: test_stats_config(),
+        tool_surface: test_tool_surface_config(),
         upstreams: BTreeMap::from([
             (
                 "github".to_string(),
@@ -139,6 +147,7 @@ async fn discovery_skips_disabled_upstreams() {
         },
         storage: test_storage_config(),
         stats: test_stats_config(),
+        tool_surface: test_tool_surface_config(),
         upstreams: BTreeMap::from([
             (
                 "github".to_string(),
@@ -180,6 +189,7 @@ async fn router_shutdown_all_calls_each_upstream() {
         },
         storage: test_storage_config(),
         stats: test_stats_config(),
+        tool_surface: test_tool_surface_config(),
         upstreams: BTreeMap::from([(
             "github".to_string(),
             upstream_config("http://127.0.0.1:1/mcp", true),
@@ -214,6 +224,7 @@ async fn discovery_shuts_down_initialized_upstream_when_list_tools_fails() {
         },
         storage: test_storage_config(),
         stats: test_stats_config(),
+        tool_surface: test_tool_surface_config(),
         upstreams: BTreeMap::from([(
             "github".to_string(),
             upstream_config("http://127.0.0.1:1/mcp", true),
@@ -246,6 +257,7 @@ async fn discovery_separates_auth_required_upstreams_from_unhealthy() {
         },
         storage: test_storage_config(),
         stats: test_stats_config(),
+        tool_surface: test_tool_surface_config(),
         upstreams: BTreeMap::from([(
             "github".to_string(),
             upstream_config("http://127.0.0.1:1/mcp", true),
@@ -277,6 +289,7 @@ async fn discovery_initializes_enabled_upstreams_concurrently() {
         },
         storage: test_storage_config(),
         stats: test_stats_config(),
+        tool_surface: test_tool_surface_config(),
         upstreams: BTreeMap::from([
             (
                 "github".to_string(),
@@ -334,6 +347,7 @@ async fn discover_upstream_returns_tools_for_one_namespace() {
         },
         storage: test_storage_config(),
         stats: test_stats_config(),
+        tool_surface: test_tool_surface_config(),
         upstreams: BTreeMap::from([(
             "github".to_string(),
             upstream_config("http://127.0.0.1/mcp", true),
@@ -369,6 +383,7 @@ async fn discovery_records_known_tools_for_tui() {
             path: file.path().to_path_buf(),
         },
         stats: test_stats_config(),
+        tool_surface: test_tool_surface_config(),
         upstreams: BTreeMap::from([(
             "github".to_string(),
             upstream_config("http://127.0.0.1:1/mcp", true),

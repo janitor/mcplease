@@ -60,6 +60,24 @@ cargo run -- tui --config ./config.yaml
 
 Use `Tab` to switch between upstream and tool screens. Tool rows are populated from the last successful daemon discovery. Disabling a tool hides it from `tools/list` and rejects `tools/call` immediately; no reload is required.
 
+## Tool Search Surface
+
+By default, `mcplease` exposes every discovered upstream tool through `tools/list`.
+For large tool catalogs, enable search mode to expose a small gateway surface instead:
+
+```yaml
+tool_surface:
+  mode: search
+```
+
+Search mode exposes:
+
+- `mcplease_search_tools`: search the hidden tool catalog and return compact candidates.
+- `mcplease_describe_tools`: return full definitions and input schemas for exact tool names.
+- `mcplease_call_tool`: call a real upstream tool by exact exposed name.
+
+The search backend is internal. The first implementation uses the local SQLite storage database with FTS5/BM25 and rebuilds the index after startup discovery and hot reload.
+
 ## Logs
 
 By default, `mcplease` logs at `info` level unless `RUST_LOG` is set.

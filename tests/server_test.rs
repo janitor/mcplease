@@ -16,6 +16,8 @@ use mcplease::{
     stats::StatsRecorder,
     storage::open_database,
     tool_policy::{record_known_tools, set_tool_disabled},
+    tool_search::SqliteFtsToolSearchIndex,
+    tool_surface::ToolSurface,
     upstream::{BoxedUpstream, UpstreamTransport},
 };
 use serde_json::{json, Value};
@@ -81,6 +83,7 @@ fn test_app(router: ToolRouter) -> axum::Router {
         None,
         None,
         ClientEventHub::new(),
+        ToolSurface::Static,
     )
 }
 
@@ -106,6 +109,7 @@ async fn tools_call_releases_router_read_lock_while_upstream_runs() {
         None,
         None,
         ClientEventHub::new(),
+        ToolSurface::Static,
     );
 
     let request = tokio::spawn(async move {
@@ -152,6 +156,7 @@ async fn initialize_returns_session_id_header() {
         None,
         None,
         ClientEventHub::new(),
+        ToolSurface::Static,
     )
     .oneshot(rpc(
         "initialize",
@@ -200,6 +205,7 @@ async fn tools_call_records_stats_row() {
         Some(stats.clone()),
         None,
         ClientEventHub::new(),
+        ToolSurface::Static,
     )
     .oneshot(rpc(
         "initialize",
@@ -225,6 +231,7 @@ async fn tools_call_records_stats_row() {
         Some(stats),
         None,
         ClientEventHub::new(),
+        ToolSurface::Static,
     )
     .oneshot(
         Request::builder()
@@ -313,6 +320,7 @@ async fn tools_list_hides_disabled_tools() {
         None,
         Some(file.path().to_path_buf()),
         ClientEventHub::new(),
+        ToolSurface::Static,
     )
     .oneshot(rpc("tools/list", json!({})))
     .await
@@ -353,6 +361,7 @@ async fn tools_call_rejects_disabled_tool_without_calling_upstream() {
         None,
         Some(file.path().to_path_buf()),
         ClientEventHub::new(),
+        ToolSurface::Static,
     )
     .oneshot(rpc(
         "tools/call",
@@ -558,6 +567,148 @@ async fn root_endpoint_accepts_mcp_post_requests() {
     let value: Value = serde_json::from_slice(&body).unwrap();
 
     assert_eq!(value["result"]["serverInfo"]["name"], "mcplease");
+}
+
+#[tokio::test]
+async fn search_mode_tools_list_returns_only_gateway_tools() {
+    let mut catalog = ToolCatalog::default();
+    catalog
+        .add_upstream_tools("github", vec![tool("search"), tool("create_issue")])
+        .unwrap();
+    let router = ToolRouter::new(catalog, BTreeMap::new());
+
+    let file = NamedTempFile::new().unwrap();
+    let index = SqliteFtsToolSearchIndex::new(file.path().to_path_buf());
+    let documents = router.catalog().search_documents();
+    mcplease::tool_search::rebuild_tool_search_index(&index, &documents).unwrap();
+
+    let response = app(
+        Arc::new(RwLock::new(router)),
+        ClientSessions::new(),
+        None,
+        Some(file.path().to_path_buf()),
+        ClientEventHub::new(),
+        ToolSurface::Search {
+            index: Arc::new(index),
+        },
+    )
+    .oneshot(rpc("tools/list", json!({})))
+    .await
+    .unwrap();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let value: Value = serde_json::from_slice(&body).unwrap();
+    let names: Vec<_> = value["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_string())
+        .collect();
+
+    assert_eq!(
+        names,
+        vec![
+            "mcplease_search_tools".to_string(),
+            "mcplease_describe_tools".to_string(),
+            "mcplease_call_tool".to_string()
+        ]
+    );
+}
+
+#[tokio::test]
+async fn search_gateway_finds_describes_and_calls_real_tool() {
+    let fake = Arc::new(FakeUpstream::default());
+    let mut upstreams: BTreeMap<String, BoxedUpstream> = BTreeMap::new();
+    upstreams.insert("github".to_string(), fake.clone());
+
+    let mut tool = tool("search_repositories");
+    tool.description = Some("Search GitHub repositories by keyword".to_string());
+    tool.input_schema = json!({
+        "type": "object",
+        "properties": {
+            "query": {"type": "string"}
+        },
+        "required": ["query"]
+    });
+
+    let mut catalog = ToolCatalog::default();
+    catalog.add_upstream_tools("github", vec![tool]).unwrap();
+    let router = ToolRouter::new(catalog, upstreams);
+
+    let file = NamedTempFile::new().unwrap();
+    let index = SqliteFtsToolSearchIndex::new(file.path().to_path_buf());
+    mcplease::tool_search::rebuild_tool_search_index(&index, &router.catalog().search_documents())
+        .unwrap();
+
+    let service = app(
+        Arc::new(RwLock::new(router)),
+        ClientSessions::new(),
+        None,
+        Some(file.path().to_path_buf()),
+        ClientEventHub::new(),
+        ToolSurface::Search {
+            index: Arc::new(index),
+        },
+    );
+
+    let search_response = service
+        .clone()
+        .oneshot(rpc(
+            "tools/call",
+            json!({
+                "name": "mcplease_search_tools",
+                "arguments": {"query": "find github repositories", "limit": 5}
+            }),
+        ))
+        .await
+        .unwrap();
+    let search_body = to_bytes(search_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let search_value: Value = serde_json::from_slice(&search_body).unwrap();
+    assert!(search_value["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("github_search_repositories"));
+
+    let describe_response = service
+        .clone()
+        .oneshot(rpc(
+            "tools/call",
+            json!({
+                "name": "mcplease_describe_tools",
+                "arguments": {"names": ["github_search_repositories"]}
+            }),
+        ))
+        .await
+        .unwrap();
+    let describe_body = to_bytes(describe_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let describe_value: Value = serde_json::from_slice(&describe_body).unwrap();
+    assert_eq!(
+        describe_value["result"]["tools"][0]["name"],
+        "github_search_repositories"
+    );
+    assert_eq!(
+        describe_value["result"]["tools"][0]["inputSchema"]["properties"]["query"]["type"],
+        "string"
+    );
+
+    let call_response = service
+        .oneshot(rpc(
+            "tools/call",
+            json!({
+                "name": "mcplease_call_tool",
+                "arguments": {
+                    "name": "github_search_repositories",
+                    "arguments": {"query": "mcplease"}
+                }
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(call_response.status(), StatusCode::OK);
+    assert_eq!(*fake.calls.lock().await, 1);
 }
 
 fn rpc(method: &str, params: Value) -> Request<Body> {

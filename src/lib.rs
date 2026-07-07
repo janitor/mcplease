@@ -16,5 +16,7 @@ pub mod session;
 pub mod stats;
 pub mod storage;
 pub mod tool_policy;
+pub mod tool_search;
+pub mod tool_surface;
 pub mod tui;
 pub mod upstream;

@@ -78,6 +78,16 @@ pub fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         CREATE TABLE IF NOT EXISTS disabled_tools (
             exposed_name TEXT PRIMARY KEY,
             disabled_at TEXT NOT NULL
+        );
+
+        CREATE VIRTUAL TABLE IF NOT EXISTS tool_search_fts USING fts5(
+            exposed_name UNINDEXED,
+            namespace,
+            original_name,
+            title,
+            description,
+            schema_text,
+            tokenize = 'unicode61'
         );",
     )
 }

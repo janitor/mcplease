@@ -26,6 +26,7 @@ pub struct AppConfig {
     pub server: ServerConfig,
     pub storage: StorageConfig,
     pub stats: StatsConfig,
+    pub tool_surface: ToolSurfaceConfig,
     pub upstreams: BTreeMap<String, UpstreamConfig>,
 }
 
@@ -44,6 +45,17 @@ pub struct StatsConfig {
     pub enabled: bool,
     // Legacy field: accepted for backward-compatible config parsing, but runtime storage uses storage.path.
     pub path: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolSurfaceConfig {
+    pub mode: ToolSurfaceMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolSurfaceMode {
+    Static,
+    Search,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -84,6 +96,8 @@ struct RawAppConfig {
     storage: RawStorageConfig,
     #[serde(default)]
     stats: RawStatsConfig,
+    #[serde(default)]
+    tool_surface: RawToolSurfaceConfig,
     upstreams: BTreeMap<String, RawUpstreamConfig>,
 }
 
@@ -106,6 +120,20 @@ impl Default for RawStatsConfig {
             path: None,
         }
     }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawToolSurfaceConfig {
+    #[serde(default)]
+    mode: RawToolSurfaceMode,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RawToolSurfaceMode {
+    #[default]
+    Static,
+    Search,
 }
 
 #[derive(Debug, Deserialize)]
@@ -265,6 +293,10 @@ where
         .clone()
         .or_else(|| raw.stats.path.clone())
         .unwrap_or_else(default_storage_path);
+    let tool_surface_mode = match raw.tool_surface.mode {
+        RawToolSurfaceMode::Static => ToolSurfaceMode::Static,
+        RawToolSurfaceMode::Search => ToolSurfaceMode::Search,
+    };
 
     Ok(AppConfig {
         version: raw.version,
@@ -277,6 +309,9 @@ where
         stats: StatsConfig {
             enabled: raw.stats.enabled,
             path: resolve_data_path(&stats_path, &home),
+        },
+        tool_surface: ToolSurfaceConfig {
+            mode: tool_surface_mode,
         },
         upstreams,
     })
