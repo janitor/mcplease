@@ -11,6 +11,7 @@ The MVP supports:
 - `initialize`, `tools/list`, and `tools/call`;
 - namespaced tools such as `github.search_repositories`;
 - per-upstream headers with `${ENV_VAR}` expansion.
+- per-upstream headers and stdio env values with `op://` 1Password references.
 - TUI toggles for upstreams and individual tools.
 
 ## Config Path
@@ -43,6 +44,28 @@ upstreams:
     headers:
       Authorization: "Bearer ${GITHUB_MCP_TOKEN}"
 ```
+
+Secrets in upstream `headers` and stdio `env` values can come from environment variables or 1Password:
+
+```yaml
+upstreams:
+  github:
+    transport: http
+    url: http://127.0.0.1:3101/mcp
+    headers:
+      Authorization: "Bearer op://Private/GitHub MCP/token"
+
+  context7:
+    transport: stdio
+    command: npx
+    args:
+      - -y
+      - "@upstash/context7-mcp"
+    env:
+      CONTEXT7_API_KEY: "op://Private/Context7/token"
+```
+
+1Password references are read at startup with `op read <reference>`, so the 1Password CLI must be installed and signed in. A missing CLI, invalid reference, or locked 1Password session fails config loading with the affected config field in the error.
 
 `storage.path` is the single SQLite database used for usage stats, OAuth tokens, known tools, and disabled-tool policy. Older configs that only set `stats.path` continue to use that path as the storage database.
 

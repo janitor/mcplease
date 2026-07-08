@@ -11,7 +11,7 @@ use url::Url;
 use crate::{
     config_path::resolve_data_path,
     error::{McpleaseError, Result},
-    secrets::expand_env_refs,
+    secrets::expand_secret_refs,
 };
 
 const DEFAULT_CONFIG: &str = r#"version: 1
@@ -157,7 +157,12 @@ pub fn load_config(path: &Path) -> Result<AppConfig> {
         source,
     })?;
 
-    load_config_from_str(&raw, |name| std::env::var(name).ok()).map_err(|error| match error {
+    load_config_from_str_with_secret_lookup(
+        &raw,
+        |name| std::env::var(name).ok(),
+        read_onepassword_ref,
+    )
+    .map_err(|error| match error {
         McpleaseError::ConfigParse { source, .. } => McpleaseError::ConfigParse {
             path: path.to_path_buf(),
             source,
@@ -187,6 +192,22 @@ pub fn load_or_create_config(path: &Path) -> Result<AppConfig> {
 pub fn load_config_from_str<F>(yaml: &str, env_lookup: F) -> Result<AppConfig>
 where
     F: Fn(&str) -> Option<String> + Copy,
+{
+    load_config_from_str_with_secret_lookup(yaml, env_lookup, |reference| {
+        Err(format!(
+            "1Password lookup is unavailable for inline config tests; unresolved reference {reference}"
+        ))
+    })
+}
+
+pub fn load_config_from_str_with_secret_lookup<E, O>(
+    yaml: &str,
+    env_lookup: E,
+    onepassword_lookup: O,
+) -> Result<AppConfig>
+where
+    E: Fn(&str) -> Option<String> + Copy,
+    O: Fn(&str) -> std::result::Result<String, String> + Copy,
 {
     let raw: RawAppConfig =
         serde_yaml::from_str(yaml).map_err(|source| McpleaseError::ConfigParse {
@@ -222,7 +243,8 @@ where
                 for (name, value) in headers {
                     let context = format!("upstreams.{namespace}.headers.{name}");
                     // Secrets are expanded while loading config so transports only see final values.
-                    let expanded = expand_env_refs(&value, &context, env_lookup)?;
+                    let expanded =
+                        expand_secret_refs(&value, &context, env_lookup, onepassword_lookup)?;
                     resolved_headers.insert(name, expanded);
                 }
                 UpstreamConfig::Http(HttpUpstreamConfig {
@@ -241,7 +263,8 @@ where
                 for (name, value) in env {
                     let context = format!("upstreams.{namespace}.env.{name}");
                     // Stdio upstream env can also refer to ${ENV_VAR}, matching HTTP headers.
-                    let expanded = expand_env_refs(&value, &context, env_lookup)?;
+                    let expanded =
+                        expand_secret_refs(&value, &context, env_lookup, onepassword_lookup)?;
                     resolved_env.insert(name, expanded);
                 }
                 UpstreamConfig::Stdio(StdioUpstreamConfig {
@@ -280,6 +303,25 @@ where
         },
         upstreams,
     })
+}
+
+fn read_onepassword_ref(reference: &str) -> std::result::Result<String, String> {
+    let output = std::process::Command::new("op")
+        .args(["read", reference])
+        .output()
+        .map_err(|source| format!("failed to run `op read`: {source}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if stderr.is_empty() {
+            return Err(format!("`op read` exited with status {}", output.status));
+        }
+        return Err(stderr);
+    }
+
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .trim_end_matches(['\r', '\n'])
+        .to_string())
 }
 
 pub fn set_upstream_enabled(path: &Path, namespace: &str, enabled: bool) -> Result<()> {

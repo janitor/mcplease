@@ -35,6 +35,96 @@ upstreams:
 }
 
 #[test]
+fn config_loads_and_expands_onepassword_header_reference() {
+    let yaml = r#"
+version: 1
+server:
+  listen: 127.0.0.1:7331
+upstreams:
+  github:
+    transport: http
+    url: http://127.0.0.1:3101/mcp
+    headers:
+      Authorization: "Bearer op://Private/GitHub MCP/token"
+"#;
+
+    let config = mcplease::config::load_config_from_str_with_secret_lookup(
+        yaml,
+        |_| None,
+        |reference| {
+            assert_eq!(reference, "op://Private/GitHub MCP/token");
+            Ok("secret-token".to_string())
+        },
+    )
+    .unwrap();
+
+    let UpstreamConfig::Http(github) = config.upstreams.get("github").unwrap() else {
+        panic!("expected http upstream");
+    };
+    assert_eq!(
+        github.headers.get("Authorization").unwrap(),
+        "Bearer secret-token"
+    );
+}
+
+#[test]
+fn config_loads_and_expands_onepassword_stdio_env_reference() {
+    let yaml = r#"
+version: 1
+server:
+  listen: 127.0.0.1:7331
+upstreams:
+  context7:
+    transport: stdio
+    command: npx
+    env:
+      CONTEXT7_API_KEY: "op://Private/Context7/token"
+"#;
+
+    let config = mcplease::config::load_config_from_str_with_secret_lookup(
+        yaml,
+        |_| None,
+        |reference| {
+            assert_eq!(reference, "op://Private/Context7/token");
+            Ok("secret-key".to_string())
+        },
+    )
+    .unwrap();
+
+    let UpstreamConfig::Stdio(context7) = config.upstreams.get("context7").unwrap() else {
+        panic!("expected stdio upstream");
+    };
+    assert_eq!(context7.env.get("CONTEXT7_API_KEY").unwrap(), "secret-key");
+}
+
+#[test]
+fn onepassword_lookup_error_includes_field_context() {
+    let yaml = r#"
+version: 1
+server:
+  listen: 127.0.0.1:7331
+upstreams:
+  github:
+    transport: http
+    url: http://127.0.0.1:3101/mcp
+    headers:
+      Authorization: "Bearer op://Private/GitHub MCP/token"
+"#;
+
+    let err = mcplease::config::load_config_from_str_with_secret_lookup(
+        yaml,
+        |_| None,
+        |_| Err("not signed in".to_string()),
+    )
+    .unwrap_err()
+    .to_string();
+
+    assert!(err.contains("failed to read 1Password reference"));
+    assert!(err.contains("upstreams.github.headers.Authorization"));
+    assert!(err.contains("not signed in"));
+}
+
+#[test]
 fn invalid_namespace_is_rejected() {
     let yaml = r#"
 version: 1
