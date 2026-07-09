@@ -114,7 +114,7 @@ fn search_tools_definition() -> Tool {
     Tool {
         name: SEARCH_TOOLS_NAME.to_string(),
         title: Some("Search MCP tools".to_string()),
-        description: Some("Search the hidden mcplease tool catalog and return compact candidate tools. Use this before describing or calling a real upstream tool when the needed tool is not already known.".to_string()),
+        description: Some("Search the hidden mcplease tool catalog and return compact candidate tools. Use when the needed tool is not already known; otherwise use call_tool.".to_string()),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -166,7 +166,7 @@ fn call_tool_definition() -> Tool {
         name: CALL_TOOL_NAME.to_string(),
         title: Some("Call MCP tool".to_string()),
         description: Some(
-            "Call a real upstream tool by exact exposed name after finding and, when needed, describing it."
+            "Call a tool from this server's catalog by exact name. If you already know the name, use this instead of search_tools."
                 .to_string(),
         ),
         input_schema: json!({
