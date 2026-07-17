@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     io,
     path::{Path, PathBuf},
 };
@@ -52,6 +53,8 @@ pub struct TuiApp {
     tool_rows: Vec<ToolRowView>,
     list_state: ListState,
     tool_list_state: ListState,
+    tool_namespace_filter: Option<String>,
+    tool_hint_filter: Option<String>,
     screen: Screen,
     status: String,
 }
@@ -91,6 +94,8 @@ impl TuiApp {
             tool_rows,
             list_state,
             tool_list_state,
+            tool_namespace_filter: None,
+            tool_hint_filter: None,
             screen: Screen::Upstreams,
             status: String::new(),
         })
@@ -102,6 +107,46 @@ impl TuiApp {
 
     pub fn tool_rows(&self) -> &[ToolRowView] {
         &self.tool_rows
+    }
+
+    pub fn visible_tool_rows(&self) -> Vec<&ToolRowView> {
+        self.visible_tool_indices()
+            .into_iter()
+            .map(|index| &self.tool_rows[index])
+            .collect()
+    }
+
+    pub fn tool_namespace_filter(&self) -> Option<&str> {
+        self.tool_namespace_filter.as_deref()
+    }
+
+    pub fn tool_hint_filter(&self) -> Option<&str> {
+        self.tool_hint_filter.as_deref()
+    }
+
+    pub fn cycle_tool_namespace_filter(&mut self) {
+        self.tool_namespace_filter = next_filter_value(
+            self.tool_namespace_filter.as_deref(),
+            tool_namespaces(&self.tool_rows),
+        );
+        self.sync_tool_selection();
+        self.status = tool_filter_status(&self.tool_namespace_filter, &self.tool_hint_filter);
+    }
+
+    pub fn cycle_tool_hint_filter(&mut self) {
+        self.tool_hint_filter = next_filter_value(
+            self.tool_hint_filter.as_deref(),
+            tool_hints_matching_namespace(&self.tool_rows, self.tool_namespace_filter.as_deref()),
+        );
+        self.sync_tool_selection();
+        self.status = tool_filter_status(&self.tool_namespace_filter, &self.tool_hint_filter);
+    }
+
+    pub fn reset_tool_filters(&mut self) {
+        self.tool_namespace_filter = None;
+        self.tool_hint_filter = None;
+        self.sync_tool_selection();
+        self.status = "tool filters reset".to_string();
     }
 
     pub fn next_screen(&mut self) {
@@ -119,7 +164,8 @@ impl TuiApp {
         match self.screen {
             Screen::Upstreams => move_list_selection(&mut self.list_state, self.rows.len(), delta),
             Screen::Tools => {
-                move_list_selection(&mut self.tool_list_state, self.tool_rows.len(), delta)
+                let visible_len = self.visible_tool_indices().len();
+                move_list_selection(&mut self.tool_list_state, visible_len, delta)
             }
         }
     }
@@ -149,7 +195,8 @@ impl TuiApp {
     }
 
     fn selected_tool_index(&self) -> Option<usize> {
-        self.tool_list_state.selected()
+        let selected = self.tool_list_state.selected()?;
+        self.visible_tool_indices().get(selected).copied()
     }
 
     fn toggle_selected_tool(&mut self) -> Result<()> {
@@ -168,6 +215,45 @@ impl TuiApp {
             if next { "disabled" } else { "enabled" }
         );
         Ok(())
+    }
+
+    fn visible_tool_indices(&self) -> Vec<usize> {
+        self.tool_rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| self.tool_row_matches(row).then_some(index))
+            .collect()
+    }
+
+    fn tool_row_matches(&self, row: &ToolRowView) -> bool {
+        if let Some(namespace) = &self.tool_namespace_filter {
+            if row.namespace != *namespace {
+                return false;
+            }
+        }
+
+        if let Some(hint) = &self.tool_hint_filter {
+            if !row.hints.iter().any(|row_hint| row_hint == hint) {
+                return false;
+            }
+        }
+
+        true
+    }
+
+    fn sync_tool_selection(&mut self) {
+        let visible_len = self.visible_tool_indices().len();
+        if visible_len == 0 {
+            self.tool_list_state.select(None);
+            return;
+        }
+
+        let selected = self
+            .tool_list_state
+            .selected()
+            .unwrap_or(0)
+            .min(visible_len - 1);
+        self.tool_list_state.select(Some(selected));
     }
 }
 
@@ -223,6 +309,11 @@ fn run_loop(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut TuiApp)
                 KeyCode::Tab => app.next_screen(),
                 KeyCode::Char('j') | KeyCode::Down => app.move_selection(1),
                 KeyCode::Char('k') | KeyCode::Up => app.move_selection(-1),
+                KeyCode::Char('s') if app.screen == Screen::Tools => {
+                    app.cycle_tool_namespace_filter()
+                }
+                KeyCode::Char('h') if app.screen == Screen::Tools => app.cycle_tool_hint_filter(),
+                KeyCode::Char('r') if app.screen == Screen::Tools => app.reset_tool_filters(),
                 KeyCode::Char(' ') | KeyCode::Enter => app.toggle_selected()?,
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
                 _ => {}
@@ -298,14 +389,14 @@ fn draw_upstream_list(frame: &mut Frame, app: &mut TuiApp, area: Rect) {
 
 fn draw_tool_list(frame: &mut Frame, app: &mut TuiApp, area: Rect) {
     let items: Vec<ListItem> = app
-        .tool_rows
-        .iter()
+        .visible_tool_rows()
+        .into_iter()
         .map(|row| {
             let checkbox = if row.disabled { "[ ]" } else { "[x]" };
             let line = Line::from(vec![
                 Span::raw(format!("{checkbox} ")),
                 Span::styled(
-                    &row.exposed_name,
+                    row.exposed_name.clone(),
                     Style::default().add_modifier(Modifier::BOLD),
                 ),
                 Span::raw(format!("  {}", row.namespace)),
@@ -329,6 +420,37 @@ fn draw_tool_list(frame: &mut Frame, app: &mut TuiApp, area: Rect) {
     frame.render_stateful_widget(list, area, &mut app.tool_list_state);
 }
 
+fn next_filter_value(current: Option<&str>, values: Vec<String>) -> Option<String> {
+    if values.is_empty() {
+        return None;
+    }
+
+    let next_index = current
+        .and_then(|current| values.iter().position(|value| value == current))
+        .map_or(0, |index| index + 1);
+    values.get(next_index).cloned()
+}
+
+fn tool_namespaces(rows: &[ToolRowView]) -> Vec<String> {
+    rows.iter()
+        .map(|row| row.namespace.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn tool_hints_matching_namespace(
+    rows: &[ToolRowView],
+    namespace_filter: Option<&str>,
+) -> Vec<String> {
+    rows.iter()
+        .filter(|row| namespace_filter.is_none_or(|namespace| row.namespace == namespace))
+        .flat_map(|row| row.hints.iter().cloned())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 fn format_tool_hints(hints: &[String]) -> String {
     if hints.is_empty() {
         String::new()
@@ -342,9 +464,21 @@ fn draw_footer(frame: &mut Frame, app: &TuiApp, area: Rect) {
         Screen::Upstreams => "upstreams",
         Screen::Tools => "tools",
     };
-    let help = format!("tab: screen ({screen})  j/k ↑↓: move  space/enter: toggle  q: quit");
+    let help = if app.screen == Screen::Tools {
+        format!(
+            "tab: screen ({screen})  j/k ↑↓: move  s: server  h: hint  r: reset  space/enter: toggle  q: quit{}",
+            format_tool_filter_footer(app)
+        )
+    } else {
+        format!("tab: screen ({screen})  j/k ↑↓: move  space/enter: toggle  q: quit")
+    };
     let text = if app.screen == Screen::Tools && app.tool_rows.is_empty() && app.status.is_empty() {
         "tab: screen (tools)  q: quit  |  no tools discovered yet".to_string()
+    } else if app.screen == Screen::Tools
+        && app.visible_tool_indices().is_empty()
+        && app.status.is_empty()
+    {
+        format!("{help}  |  no tools match filters")
     } else if app.status.is_empty() {
         help
     } else {
@@ -356,4 +490,29 @@ fn draw_footer(frame: &mut Frame, app: &TuiApp, area: Rect) {
 
 fn tui_io_error(source: io::Error) -> McpleaseError {
     McpleaseError::InvalidConfig(format!("tui error: {source}"))
+}
+
+fn tool_filter_status(namespace_filter: &Option<String>, hint_filter: &Option<String>) -> String {
+    match (namespace_filter.as_deref(), hint_filter.as_deref()) {
+        (None, None) => "tool filters off".to_string(),
+        (namespace, hint) => format!(
+            "tool filter: server={} hint={}",
+            namespace.unwrap_or("all"),
+            hint.unwrap_or("all")
+        ),
+    }
+}
+
+fn format_tool_filter_footer(app: &TuiApp) -> String {
+    match (
+        app.tool_namespace_filter.as_deref(),
+        app.tool_hint_filter.as_deref(),
+    ) {
+        (None, None) => String::new(),
+        (namespace, hint) => format!(
+            "  filter: server={} hint={}",
+            namespace.unwrap_or("all"),
+            hint.unwrap_or("all")
+        ),
+    }
 }

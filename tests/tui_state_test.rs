@@ -111,3 +111,93 @@ upstreams: {{}}
     let app = TuiApp::new(config_path).unwrap();
     assert_eq!(app.tool_rows()[0].hints, vec!["read-only"]);
 }
+
+#[test]
+fn tui_filters_tools_by_namespace_and_hint() {
+    let dir = tempdir().unwrap();
+    let config_path = dir.path().join("config.yaml");
+    let db_path = dir.path().join("mcplease.db");
+    std::fs::write(
+        &config_path,
+        format!(
+            r#"version: 1
+server:
+  listen: 127.0.0.1:7331
+storage:
+  path: {}
+upstreams: {{}}
+"#,
+            db_path.display()
+        ),
+    )
+    .unwrap();
+
+    let connection = open_database(&db_path).unwrap();
+    record_known_tools(
+        &connection,
+        "github",
+        vec![
+            ("search".to_string(), {
+                let mut tool = Tool::new("github_search");
+                tool.annotations = Some(json!({"readOnlyHint": true}));
+                tool
+            }),
+            ("create".to_string(), {
+                let mut tool = Tool::new("github_create");
+                tool.annotations = Some(json!({"readOnlyHint": false}));
+                tool
+            }),
+        ],
+    )
+    .unwrap();
+    record_known_tools(
+        &connection,
+        "linear",
+        vec![("create".to_string(), {
+            let mut tool = Tool::new("linear_create");
+            tool.annotations = Some(json!({"readOnlyHint": false}));
+            tool
+        })],
+    )
+    .unwrap();
+    drop(connection);
+
+    let mut app = TuiApp::new(config_path).unwrap();
+    assert_eq!(
+        visible_tool_names(&app),
+        vec!["github_create", "github_search", "linear_create"]
+    );
+
+    app.cycle_tool_namespace_filter();
+    assert_eq!(app.tool_namespace_filter(), Some("github"));
+    assert_eq!(
+        visible_tool_names(&app),
+        vec!["github_create", "github_search"]
+    );
+
+    app.cycle_tool_hint_filter();
+    assert_eq!(app.tool_hint_filter(), Some("read-only"));
+    assert_eq!(visible_tool_names(&app), vec!["github_search"]);
+
+    app.next_screen();
+    app.toggle_selected().unwrap();
+    let connection = open_database(&db_path).unwrap();
+    assert!(is_tool_disabled(&connection, "github_search").unwrap());
+    assert!(!is_tool_disabled(&connection, "github_create").unwrap());
+    drop(connection);
+
+    app.reset_tool_filters();
+    assert_eq!(app.tool_namespace_filter(), None);
+    assert_eq!(app.tool_hint_filter(), None);
+    assert_eq!(
+        visible_tool_names(&app),
+        vec!["github_create", "github_search", "linear_create"]
+    );
+}
+
+fn visible_tool_names(app: &TuiApp) -> Vec<&str> {
+    app.visible_tool_rows()
+        .into_iter()
+        .map(|row| row.exposed_name.as_str())
+        .collect()
+}
