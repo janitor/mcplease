@@ -53,6 +53,34 @@ fn record_known_tools_upserts_rows_for_tui() {
 }
 
 #[test]
+fn record_known_tools_exposes_mcp_tool_hints_for_tui() {
+    let file = NamedTempFile::new().unwrap();
+    let connection = open_database(file.path()).unwrap();
+
+    record_known_tools(
+        &connection,
+        "github",
+        vec![("search".to_string(), {
+            let mut tool = tool("github_search");
+            tool.annotations = Some(json!({
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }));
+            tool
+        })],
+    )
+    .unwrap();
+
+    let rows = list_tool_rows(&connection).unwrap();
+    assert_eq!(
+        rows[0].hints,
+        vec!["read-only", "non-destructive", "idempotent", "closed-world"]
+    );
+}
+
+#[test]
 fn disabled_tools_can_be_toggled_and_listed() {
     let file = NamedTempFile::new().unwrap();
     let connection = open_database(file.path()).unwrap();

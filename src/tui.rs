@@ -41,6 +41,7 @@ pub enum Screen {
 pub struct ToolRowView {
     pub exposed_name: String,
     pub namespace: String,
+    pub hints: Vec<String>,
     pub disabled: bool,
 }
 
@@ -97,6 +98,10 @@ impl TuiApp {
 
     pub fn screen(&self) -> Screen {
         self.screen
+    }
+
+    pub fn tool_rows(&self) -> &[ToolRowView] {
+        &self.tool_rows
     }
 
     pub fn next_screen(&mut self) {
@@ -173,6 +178,7 @@ fn load_tool_rows(storage_path: &Path) -> Result<Vec<ToolRowView>> {
             .map(|row| ToolRowView {
                 exposed_name: row.exposed_name,
                 namespace: row.namespace,
+                hints: row.hints,
                 disabled: row.disabled,
             })
             .collect()
@@ -303,6 +309,7 @@ fn draw_tool_list(frame: &mut Frame, app: &mut TuiApp, area: Rect) {
                     Style::default().add_modifier(Modifier::BOLD),
                 ),
                 Span::raw(format!("  {}", row.namespace)),
+                Span::raw(format_tool_hints(&row.hints)),
             ]);
             ListItem::new(line)
         })
@@ -320,6 +327,14 @@ fn draw_tool_list(frame: &mut Frame, app: &mut TuiApp, area: Rect) {
         .highlight_symbol("▸ ");
 
     frame.render_stateful_widget(list, area, &mut app.tool_list_state);
+}
+
+fn format_tool_hints(hints: &[String]) -> String {
+    if hints.is_empty() {
+        String::new()
+    } else {
+        format!("  {}", hints.join(", "))
+    }
 }
 
 fn draw_footer(frame: &mut Frame, app: &TuiApp, area: Rect) {

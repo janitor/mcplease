@@ -89,5 +89,26 @@ pub fn migrate(connection: &Connection) -> rusqlite::Result<()> {
             schema_text,
             tokenize = 'unicode61'
         );",
-    )
+    )?;
+
+    if !table_has_column(connection, "known_tools", "annotations")? {
+        connection.execute("ALTER TABLE known_tools ADD COLUMN annotations TEXT", [])?;
+    }
+
+    Ok(())
+}
+
+fn table_has_column(
+    connection: &Connection,
+    table_name: &str,
+    column_name: &str,
+) -> rusqlite::Result<bool> {
+    let mut statement = connection.prepare(&format!("PRAGMA table_info({table_name})"))?;
+    let columns = statement.query_map([], |row| row.get::<_, String>(1))?;
+    for column in columns {
+        if column? == column_name {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

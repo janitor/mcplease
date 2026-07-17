@@ -15,6 +15,7 @@ pub struct ToolRow {
     pub original_name: String,
     pub exposed_name: String,
     pub description: Option<String>,
+    pub hints: Vec<String>,
     pub disabled: bool,
 }
 
@@ -27,15 +28,22 @@ where
         // Store the schema as JSON text so SQLite can keep the original MCP shape.
         let input_schema = serde_json::to_string(&tool.input_schema)
             .map_err(|source| McpleaseError::InvalidConfig(source.to_string()))?;
+        let annotations = tool
+            .annotations
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|source| McpleaseError::InvalidConfig(source.to_string()))?;
         connection
             .execute(
                 "INSERT INTO known_tools (
-                    namespace, original_name, exposed_name, description, input_schema, last_seen_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                    namespace, original_name, exposed_name, description, input_schema, annotations, last_seen_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                 ON CONFLICT(namespace, original_name) DO UPDATE SET
                     exposed_name = excluded.exposed_name,
                     description = excluded.description,
                     input_schema = excluded.input_schema,
+                    annotations = excluded.annotations,
                     last_seen_at = excluded.last_seen_at",
                 params![
                     namespace,
@@ -43,6 +51,7 @@ where
                     tool.name,
                     tool.description,
                     input_schema,
+                    annotations,
                     now
                 ],
             )
@@ -113,6 +122,7 @@ pub fn list_tool_rows(connection: &Connection) -> Result<Vec<ToolRow>> {
                 known_tools.original_name,
                 known_tools.exposed_name,
                 known_tools.description,
+                known_tools.annotations,
                 disabled_tools.exposed_name IS NOT NULL AS disabled
             FROM known_tools
             LEFT JOIN disabled_tools
@@ -128,7 +138,8 @@ pub fn list_tool_rows(connection: &Connection) -> Result<Vec<ToolRow>> {
                 original_name: row.get(1)?,
                 exposed_name: row.get(2)?,
                 description: row.get(3)?,
-                disabled: row.get::<_, i64>(4)? != 0,
+                hints: tool_hints(row.get::<_, Option<String>>(4)?.as_deref()),
+                disabled: row.get::<_, i64>(5)? != 0,
             })
         })
         .map_err(storage_query_error)?;
@@ -138,6 +149,60 @@ pub fn list_tool_rows(connection: &Connection) -> Result<Vec<ToolRow>> {
         output.push(row.map_err(storage_query_error)?);
     }
     Ok(output)
+}
+
+fn tool_hints(annotations_json: Option<&str>) -> Vec<String> {
+    let Some(annotations_json) = annotations_json else {
+        return Vec::new();
+    };
+    let Ok(annotations) = serde_json::from_str::<serde_json::Value>(annotations_json) else {
+        return Vec::new();
+    };
+
+    let mut hints = Vec::new();
+    push_bool_hint(
+        &mut hints,
+        &annotations,
+        "readOnlyHint",
+        "read-only",
+        "write",
+    );
+    push_bool_hint(
+        &mut hints,
+        &annotations,
+        "destructiveHint",
+        "destructive",
+        "non-destructive",
+    );
+    if annotation_bool(&annotations, "idempotentHint") == Some(true) {
+        hints.push("idempotent".to_string());
+    }
+    push_bool_hint(
+        &mut hints,
+        &annotations,
+        "openWorldHint",
+        "open-world",
+        "closed-world",
+    );
+    hints
+}
+
+fn push_bool_hint(
+    hints: &mut Vec<String>,
+    annotations: &serde_json::Value,
+    key: &str,
+    true_label: &str,
+    false_label: &str,
+) {
+    match annotation_bool(annotations, key) {
+        Some(true) => hints.push(true_label.to_string()),
+        Some(false) => hints.push(false_label.to_string()),
+        None => {}
+    }
+}
+
+fn annotation_bool(annotations: &serde_json::Value, key: &str) -> Option<bool> {
+    annotations.get(key)?.as_bool()
 }
 
 fn storage_query_error(source: rusqlite::Error) -> McpleaseError {
