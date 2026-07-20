@@ -18,7 +18,7 @@ use mcplease::{
     registry::{discover_upstream, discover_with_factory},
     router::ToolRouter,
     storage::open_database,
-    tool_policy::list_tool_rows,
+    tool_policy::{list_tool_rows, set_tool_disabled},
     upstream::{BoxedUpstream, UpstreamTransport},
 };
 use serde_json::{json, Value};
@@ -32,6 +32,25 @@ struct FakeUpstream {
     auth_required: bool,
     shutdown_calls: Option<Arc<AtomicUsize>>,
     initialize_barrier: Option<Arc<Barrier>>,
+}
+
+struct ToolListUpstream {
+    tools: Vec<Tool>,
+}
+
+#[async_trait]
+impl UpstreamTransport for ToolListUpstream {
+    async fn initialize(&self) -> Result<()> {
+        Ok(())
+    }
+
+    async fn list_tools(&self) -> Result<Vec<Tool>> {
+        Ok(self.tools.clone())
+    }
+
+    async fn call_tool(&self, _original_name: &str, _arguments: Value) -> Result<Value> {
+        Ok(json!({}))
+    }
 }
 
 #[async_trait]
@@ -394,4 +413,60 @@ async fn discovery_records_known_tools_for_tui() {
     assert_eq!(rows[0].namespace, "github");
     assert_eq!(rows[0].original_name, "search");
     assert_eq!(rows[0].exposed_name, "github_search");
+}
+
+#[tokio::test]
+async fn discovery_hides_stale_known_tools_but_preserves_disabled_state() {
+    let file = NamedTempFile::new().unwrap();
+    let config = AppConfig {
+        version: 1,
+        server: ServerConfig {
+            listen: "127.0.0.1:7331".parse().unwrap(),
+        },
+        storage: StorageConfig {
+            path: file.path().to_path_buf(),
+        },
+        stats: test_stats_config(),
+        upstreams: BTreeMap::from([(
+            "github".to_string(),
+            upstream_config("http://127.0.0.1:1/mcp", true),
+        )]),
+    };
+
+    discover_with_factory(&config, |_, _| {
+        Arc::new(ToolListUpstream {
+            tools: vec![Tool::new("search"), Tool::new("create")],
+        })
+    })
+    .await;
+    let connection = open_database(file.path()).unwrap();
+    set_tool_disabled(&connection, "github_create", true).unwrap();
+    drop(connection);
+
+    discover_with_factory(&config, |_, _| {
+        Arc::new(ToolListUpstream {
+            tools: vec![Tool::new("search")],
+        })
+    })
+    .await;
+    let connection = open_database(file.path()).unwrap();
+    let rows = list_tool_rows(&connection).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].exposed_name, "github_search");
+    drop(connection);
+
+    discover_with_factory(&config, |_, _| {
+        Arc::new(ToolListUpstream {
+            tools: vec![Tool::new("search"), Tool::new("create")],
+        })
+    })
+    .await;
+
+    let connection = open_database(file.path()).unwrap();
+    let rows = list_tool_rows(&connection).unwrap();
+    let returned = rows
+        .iter()
+        .find(|row| row.exposed_name == "github_create")
+        .unwrap();
+    assert!(returned.disabled);
 }

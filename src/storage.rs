@@ -69,6 +69,7 @@ pub fn migrate(connection: &Connection) -> rusqlite::Result<()> {
             exposed_name TEXT NOT NULL UNIQUE,
             description TEXT,
             input_schema TEXT NOT NULL,
+            present INTEGER NOT NULL DEFAULT 1,
             last_seen_at TEXT NOT NULL,
             PRIMARY KEY(namespace, original_name)
         );
@@ -93,6 +94,12 @@ pub fn migrate(connection: &Connection) -> rusqlite::Result<()> {
 
     if !table_has_column(connection, "known_tools", "annotations")? {
         connection.execute("ALTER TABLE known_tools ADD COLUMN annotations TEXT", [])?;
+    }
+    if !table_has_column(connection, "known_tools", "present")? {
+        connection.execute(
+            "ALTER TABLE known_tools ADD COLUMN present INTEGER NOT NULL DEFAULT 1",
+            [],
+        )?;
     }
 
     Ok(())

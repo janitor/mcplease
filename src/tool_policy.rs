@@ -37,13 +37,14 @@ where
         connection
             .execute(
                 "INSERT INTO known_tools (
-                    namespace, original_name, exposed_name, description, input_schema, annotations, last_seen_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                    namespace, original_name, exposed_name, description, input_schema, annotations, present, last_seen_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)
                 ON CONFLICT(namespace, original_name) DO UPDATE SET
                     exposed_name = excluded.exposed_name,
                     description = excluded.description,
                     input_schema = excluded.input_schema,
                     annotations = excluded.annotations,
+                    present = 1,
                     last_seen_at = excluded.last_seen_at",
                 params![
                     namespace,
@@ -58,6 +59,19 @@ where
             .map_err(storage_query_error)?;
     }
     Ok(())
+}
+
+pub fn sync_known_tools<I>(connection: &Connection, namespace: &str, tools: I) -> Result<()>
+where
+    I: IntoIterator<Item = (String, Tool)>,
+{
+    connection
+        .execute(
+            "UPDATE known_tools SET present = 0 WHERE namespace = ?1",
+            [namespace],
+        )
+        .map_err(storage_query_error)?;
+    record_known_tools(connection, namespace, tools)
 }
 
 pub fn disabled_tool_names(connection: &Connection) -> Result<BTreeSet<String>> {
@@ -127,6 +141,7 @@ pub fn list_tool_rows(connection: &Connection) -> Result<Vec<ToolRow>> {
             FROM known_tools
             LEFT JOIN disabled_tools
                 ON disabled_tools.exposed_name = known_tools.exposed_name
+            WHERE known_tools.present != 0
             ORDER BY known_tools.namespace, known_tools.exposed_name",
         )
         .map_err(storage_query_error)?;

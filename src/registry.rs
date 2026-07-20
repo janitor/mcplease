@@ -11,7 +11,7 @@ use crate::{
     mcp::Tool,
     oauth::DatabaseOAuthTokenProvider,
     storage::open_database,
-    tool_policy::record_known_tools,
+    tool_policy::sync_known_tools,
     upstream::{http::HttpUpstream, stdio::StdioUpstream, BoxedUpstream},
 };
 
@@ -215,7 +215,7 @@ fn record_known_tools_for_namespace(config: &AppConfig, namespace: &str, tools: 
     match open_database(&config.storage.path) {
         Ok(connection) => {
             let exposed = expose_upstream_tools(namespace, tools);
-            if let Err(error) = record_known_tools(&connection, namespace, exposed) {
+            if let Err(error) = sync_known_tools(&connection, namespace, exposed) {
                 warn!(%namespace, error = %error, "failed to record known tools");
             }
         }
