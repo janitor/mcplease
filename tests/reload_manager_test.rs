@@ -311,7 +311,7 @@ upstreams:
         .rebuild(&router.read().await.catalog().search_documents())
         .unwrap();
     assert_eq!(
-        index.search("github search", 5).unwrap()[0].exposed_name,
+        index.search(Some("github search"), None, 5).unwrap()[0].exposed_name,
         "github_search"
     );
 
@@ -326,5 +326,8 @@ upstreams:
     set_upstream_enabled(&config_path, "github", false).unwrap();
     manager.apply_reload().await.unwrap();
 
-    assert!(index.search("github search", 5).unwrap().is_empty());
+    assert!(index
+        .search(Some("github search"), None, 5)
+        .unwrap()
+        .is_empty());
 }

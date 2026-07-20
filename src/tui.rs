@@ -46,6 +46,21 @@ pub struct ToolRowView {
     pub disabled: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolStateFilter {
+    Enabled,
+    Disabled,
+}
+
+impl ToolStateFilter {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Enabled => "enabled",
+            Self::Disabled => "disabled",
+        }
+    }
+}
+
 pub struct TuiApp {
     config_path: PathBuf,
     storage_path: PathBuf,
@@ -55,6 +70,7 @@ pub struct TuiApp {
     tool_list_state: ListState,
     tool_namespace_filter: Option<String>,
     tool_hint_filter: Option<String>,
+    tool_state_filter: Option<ToolStateFilter>,
     screen: Screen,
     status: String,
 }
@@ -96,6 +112,7 @@ impl TuiApp {
             tool_list_state,
             tool_namespace_filter: None,
             tool_hint_filter: None,
+            tool_state_filter: None,
             screen: Screen::Upstreams,
             status: String::new(),
         })
@@ -124,13 +141,21 @@ impl TuiApp {
         self.tool_hint_filter.as_deref()
     }
 
+    pub fn tool_state_filter(&self) -> Option<&str> {
+        self.tool_state_filter.map(ToolStateFilter::as_str)
+    }
+
     pub fn cycle_tool_namespace_filter(&mut self) {
         self.tool_namespace_filter = next_filter_value(
             self.tool_namespace_filter.as_deref(),
             tool_namespaces(&self.tool_rows),
         );
         self.sync_tool_selection();
-        self.status = tool_filter_status(&self.tool_namespace_filter, &self.tool_hint_filter);
+        self.status = tool_filter_status(
+            &self.tool_namespace_filter,
+            &self.tool_hint_filter,
+            self.tool_state_filter,
+        );
     }
 
     pub fn cycle_tool_hint_filter(&mut self) {
@@ -139,12 +164,31 @@ impl TuiApp {
             tool_hints_matching_namespace(&self.tool_rows, self.tool_namespace_filter.as_deref()),
         );
         self.sync_tool_selection();
-        self.status = tool_filter_status(&self.tool_namespace_filter, &self.tool_hint_filter);
+        self.status = tool_filter_status(
+            &self.tool_namespace_filter,
+            &self.tool_hint_filter,
+            self.tool_state_filter,
+        );
+    }
+
+    pub fn cycle_tool_state_filter(&mut self) {
+        self.tool_state_filter = match self.tool_state_filter {
+            None => Some(ToolStateFilter::Enabled),
+            Some(ToolStateFilter::Enabled) => Some(ToolStateFilter::Disabled),
+            Some(ToolStateFilter::Disabled) => None,
+        };
+        self.sync_tool_selection();
+        self.status = tool_filter_status(
+            &self.tool_namespace_filter,
+            &self.tool_hint_filter,
+            self.tool_state_filter,
+        );
     }
 
     pub fn reset_tool_filters(&mut self) {
         self.tool_namespace_filter = None;
         self.tool_hint_filter = None;
+        self.tool_state_filter = None;
         self.sync_tool_selection();
         self.status = "tool filters reset".to_string();
     }
@@ -238,6 +282,16 @@ impl TuiApp {
             }
         }
 
+        if let Some(state) = self.tool_state_filter {
+            let matches = match state {
+                ToolStateFilter::Enabled => !row.disabled,
+                ToolStateFilter::Disabled => row.disabled,
+            };
+            if !matches {
+                return false;
+            }
+        }
+
         true
     }
 
@@ -313,6 +367,7 @@ fn run_loop(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut TuiApp)
                     app.cycle_tool_namespace_filter()
                 }
                 KeyCode::Char('h') if app.screen == Screen::Tools => app.cycle_tool_hint_filter(),
+                KeyCode::Char('e') if app.screen == Screen::Tools => app.cycle_tool_state_filter(),
                 KeyCode::Char('r') if app.screen == Screen::Tools => app.reset_tool_filters(),
                 KeyCode::Char(' ') | KeyCode::Enter => app.toggle_selected()?,
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
@@ -466,7 +521,7 @@ fn draw_footer(frame: &mut Frame, app: &TuiApp, area: Rect) {
     };
     let help = if app.screen == Screen::Tools {
         format!(
-            "tab: screen ({screen})  j/k ↑↓: move  s: server  h: hint  r: reset  space/enter: toggle  q: quit{}",
+            "tab: screen ({screen})  j/k ↑↓: move  s: server  h: hint  e: enabled  r: reset  space/enter: toggle  q: quit{}",
             format_tool_filter_footer(app)
         )
     } else {
@@ -492,13 +547,22 @@ fn tui_io_error(source: io::Error) -> McpleaseError {
     McpleaseError::InvalidConfig(format!("tui error: {source}"))
 }
 
-fn tool_filter_status(namespace_filter: &Option<String>, hint_filter: &Option<String>) -> String {
-    match (namespace_filter.as_deref(), hint_filter.as_deref()) {
-        (None, None) => "tool filters off".to_string(),
-        (namespace, hint) => format!(
-            "tool filter: server={} hint={}",
+fn tool_filter_status(
+    namespace_filter: &Option<String>,
+    hint_filter: &Option<String>,
+    state_filter: Option<ToolStateFilter>,
+) -> String {
+    match (
+        namespace_filter.as_deref(),
+        hint_filter.as_deref(),
+        state_filter,
+    ) {
+        (None, None, None) => "tool filters off".to_string(),
+        (namespace, hint, state) => format!(
+            "tool filter: server={} hint={} state={}",
             namespace.unwrap_or("all"),
-            hint.unwrap_or("all")
+            hint.unwrap_or("all"),
+            state.map(ToolStateFilter::as_str).unwrap_or("all")
         ),
     }
 }
@@ -507,12 +571,14 @@ fn format_tool_filter_footer(app: &TuiApp) -> String {
     match (
         app.tool_namespace_filter.as_deref(),
         app.tool_hint_filter.as_deref(),
+        app.tool_state_filter,
     ) {
-        (None, None) => String::new(),
-        (namespace, hint) => format!(
-            "  filter: server={} hint={}",
+        (None, None, None) => String::new(),
+        (namespace, hint, state) => format!(
+            "  filter: server={} hint={} state={}",
             namespace.unwrap_or("all"),
-            hint.unwrap_or("all")
+            hint.unwrap_or("all"),
+            state.map(ToolStateFilter::as_str).unwrap_or("all")
         ),
     }
 }

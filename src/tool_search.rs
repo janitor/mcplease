@@ -30,7 +30,12 @@ pub struct ToolSearchHit {
 
 pub trait ToolSearchIndex: Send + Sync {
     fn rebuild(&self, documents: &[ToolSearchDocument]) -> Result<()>;
-    fn search(&self, query: &str, limit: usize) -> Result<Vec<ToolSearchHit>>;
+    fn search(
+        &self,
+        query: Option<&str>,
+        upstream: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<ToolSearchHit>>;
 }
 
 #[derive(Debug, Clone)]
@@ -76,47 +81,132 @@ impl ToolSearchIndex for SqliteFtsToolSearchIndex {
         transaction.commit().map_err(storage_query_error)
     }
 
-    fn search(&self, query: &str, limit: usize) -> Result<Vec<ToolSearchHit>> {
-        let query = normalize_fts_query(query);
-        if query.is_empty() || limit == 0 {
+    fn search(
+        &self,
+        query: Option<&str>,
+        upstream: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<ToolSearchHit>> {
+        let query = query
+            .map(normalize_fts_query)
+            .filter(|query| !query.is_empty());
+        let upstream = upstream
+            .map(str::trim)
+            .filter(|upstream| !upstream.is_empty());
+        if (query.is_none() && upstream.is_none()) || limit == 0 {
             return Ok(Vec::new());
         }
 
         let connection = self.connection()?;
-        let mut statement = connection
-            .prepare(
-                "SELECT
-                    exposed_name,
-                    namespace,
-                    original_name,
-                    title,
-                    description,
-                    bm25(tool_search_fts) AS score
-                FROM tool_search_fts
-                WHERE tool_search_fts MATCH ?1
-                ORDER BY score
-                LIMIT ?2",
-            )
-            .map_err(storage_query_error)?;
-        let rows = statement
-            .query_map(params![query, limit as i64], |row| {
-                Ok(ToolSearchHit {
-                    exposed_name: row.get(0)?,
-                    namespace: row.get(1)?,
-                    original_name: row.get(2)?,
-                    title: row.get(3)?,
-                    description: row.get(4)?,
-                    score: row.get(5)?,
-                })
-            })
-            .map_err(storage_query_error)?;
 
-        let mut hits = Vec::new();
-        for row in rows {
-            hits.push(row.map_err(storage_query_error)?);
+        let mut hits = match (query.as_deref(), upstream) {
+            (Some(query), Some(upstream)) => {
+                search_query_for_upstream(&connection, query, upstream, limit)?
+            }
+            (Some(query), None) => search_query(&connection, query, limit)?,
+            (None, Some(upstream)) => search_upstream(&connection, upstream, limit)?,
+            (None, None) => Vec::new(),
+        };
+
+        if query.is_none() {
+            hits.sort_by(|left, right| {
+                left.namespace
+                    .cmp(&right.namespace)
+                    .then_with(|| left.exposed_name.cmp(&right.exposed_name))
+            });
         }
         Ok(hits)
     }
+}
+
+fn search_query(connection: &Connection, query: &str, limit: usize) -> Result<Vec<ToolSearchHit>> {
+    let mut statement = connection
+        .prepare(
+            "SELECT
+                exposed_name,
+                namespace,
+                original_name,
+                title,
+                description,
+                bm25(tool_search_fts) AS score
+            FROM tool_search_fts
+            WHERE tool_search_fts MATCH ?1
+            ORDER BY score
+            LIMIT ?2",
+        )
+        .map_err(storage_query_error)?;
+    collect_hits(statement.query_map(params![query, limit as i64], tool_search_hit_row))
+}
+
+fn search_query_for_upstream(
+    connection: &Connection,
+    query: &str,
+    upstream: &str,
+    limit: usize,
+) -> Result<Vec<ToolSearchHit>> {
+    let mut statement = connection
+        .prepare(
+            "SELECT
+                exposed_name,
+                namespace,
+                original_name,
+                title,
+                description,
+                bm25(tool_search_fts) AS score
+            FROM tool_search_fts
+            WHERE tool_search_fts MATCH ?1
+                AND namespace = ?2
+            ORDER BY score
+            LIMIT ?3",
+        )
+        .map_err(storage_query_error)?;
+    collect_hits(statement.query_map(params![query, upstream, limit as i64], tool_search_hit_row))
+}
+
+fn search_upstream(
+    connection: &Connection,
+    upstream: &str,
+    limit: usize,
+) -> Result<Vec<ToolSearchHit>> {
+    let mut statement = connection
+        .prepare(
+            "SELECT
+                exposed_name,
+                namespace,
+                original_name,
+                title,
+                description,
+                0.0 AS score
+            FROM tool_search_fts
+            WHERE namespace = ?1
+            ORDER BY namespace, exposed_name
+            LIMIT ?2",
+        )
+        .map_err(storage_query_error)?;
+    collect_hits(statement.query_map(params![upstream, limit as i64], tool_search_hit_row))
+}
+
+fn collect_hits<I>(rows: rusqlite::Result<I>) -> Result<Vec<ToolSearchHit>>
+where
+    I: Iterator<Item = rusqlite::Result<ToolSearchHit>>,
+{
+    let rows = rows.map_err(storage_query_error)?;
+    let mut hits = Vec::new();
+    for row in rows {
+        hits.push(row.map_err(storage_query_error)?);
+    }
+    Ok(hits)
+}
+
+fn tool_search_hit_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ToolSearchHit> {
+    Ok(ToolSearchHit {
+        exposed_name: row.get(0)?,
+        namespace: row.get(1)?,
+        original_name: row.get(2)?,
+        title: row.get(3)?,
+        description: row.get(4)?,
+        score: row.get(5)?,
+    })
 }
 
 pub fn rebuild_tool_search_index(

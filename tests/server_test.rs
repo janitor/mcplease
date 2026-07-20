@@ -606,8 +606,55 @@ async fn mcp_search_tools_list_returns_only_gateway_tools() {
         vec![
             "search_tools".to_string(),
             "describe_tools".to_string(),
-            "call_tool".to_string()
+            "call_tool".to_string(),
+            "list_upstreams".to_string()
         ]
+    );
+}
+
+#[tokio::test]
+async fn search_gateway_lists_active_upstreams() {
+    let catalog = ToolCatalog::default();
+    let upstreams: BTreeMap<String, BoxedUpstream> = BTreeMap::from([
+        (
+            "github".to_string(),
+            Arc::new(FakeUpstream::default()) as BoxedUpstream,
+        ),
+        (
+            "slack".to_string(),
+            Arc::new(FakeUpstream::default()) as BoxedUpstream,
+        ),
+    ]);
+    let router = ToolRouter::new(catalog, upstreams);
+
+    let file = NamedTempFile::new().unwrap();
+    let index = SqliteFtsToolSearchIndex::new(file.path().to_path_buf());
+    let response = app(
+        Arc::new(RwLock::new(router)),
+        ClientSessions::new(),
+        None,
+        Some(file.path().to_path_buf()),
+        ClientEventHub::new(),
+        Some(Arc::new(index)),
+    )
+    .oneshot(rpc_at(
+        "/mcp/search",
+        "tools/call",
+        json!({
+            "name": "list_upstreams",
+            "arguments": {}
+        }),
+    ))
+    .await
+    .unwrap();
+
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let value: Value = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(value["result"]["isError"], false);
+    assert_eq!(
+        value["result"]["structuredContent"]["upstreams"],
+        json!(["github", "slack"])
     );
 }
 
@@ -690,6 +737,28 @@ async fn search_gateway_finds_describes_and_calls_real_tool() {
         .unwrap();
     let search_value: Value = serde_json::from_slice(&search_body).unwrap();
     assert!(search_value["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("github_search_repositories"));
+
+    let upstream_only_response = service
+        .clone()
+        .oneshot(rpc_at(
+            "/mcp/search",
+            "tools/call",
+            json!({
+                "name": "search_tools",
+                "arguments": {"upstream": "github", "limit": 5}
+            }),
+        ))
+        .await
+        .unwrap();
+    let upstream_only_body = to_bytes(upstream_only_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let upstream_only_value: Value = serde_json::from_slice(&upstream_only_body).unwrap();
+    assert_eq!(upstream_only_value["result"]["isError"], false);
+    assert!(upstream_only_value["result"]["content"][0]["text"]
         .as_str()
         .unwrap()
         .contains("github_search_repositories"));
@@ -832,11 +901,7 @@ async fn search_gateway_calls_are_recorded_in_stats() {
         rows,
         vec![
             ("search".to_string(), "search_tools".to_string(), 1),
-            (
-                "describe".to_string(),
-                "describe_tools".to_string(),
-                1
-            ),
+            ("describe".to_string(), "describe_tools".to_string(), 1),
             (
                 "github".to_string(),
                 "github_search_repositories".to_string(),

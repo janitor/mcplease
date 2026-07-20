@@ -62,7 +62,10 @@ enum CallCommand {
 #[derive(Debug, Parser)]
 struct CallToolSearchArgs {
     #[arg(long)]
-    query: String,
+    query: Option<String>,
+
+    #[arg(long)]
+    upstream: Option<String>,
 
     #[arg(long, default_value_t = 8)]
     limit: usize,
@@ -167,7 +170,7 @@ fn run_call_tool_search(args: CallToolSearchArgs) -> anyhow::Result<()> {
     let config_path = resolve_from_process(args.config);
     let config = load_or_create_config(&config_path)?;
     let index = SqliteFtsToolSearchIndex::new(config.storage.path);
-    let hits = index.search(&args.query, args.limit)?;
+    let hits = index.search(args.query.as_deref(), args.upstream.as_deref(), args.limit)?;
     println!("{}", serde_json::to_string_pretty(&hits)?);
     Ok(())
 }

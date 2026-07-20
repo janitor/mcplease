@@ -18,7 +18,12 @@ impl ToolSearchIndex for EmptyIndex {
         Ok(())
     }
 
-    fn search(&self, _query: &str, _limit: usize) -> mcplease::error::Result<Vec<ToolSearchHit>> {
+    fn search(
+        &self,
+        _query: Option<&str>,
+        _upstream: Option<&str>,
+        _limit: usize,
+    ) -> mcplease::error::Result<Vec<ToolSearchHit>> {
         Ok(Vec::new())
     }
 }
@@ -30,7 +35,12 @@ fn gateway_tools_are_small_and_stable() {
 
     assert_eq!(
         names,
-        vec!["search_tools", "describe_tools", "call_tool"]
+        vec![
+            "search_tools",
+            "describe_tools",
+            "call_tool",
+            "list_upstreams"
+        ]
     );
     assert!(tools.iter().all(|tool| tool
         .input_schema
@@ -54,7 +64,7 @@ fn search_surface_replaces_real_tools_with_gateway_tools() {
 
     let visible = surface.visible_tools(vec![Tool::new("github_search")]);
 
-    assert_eq!(visible.len(), 3);
+    assert_eq!(visible.len(), 4);
     assert_eq!(visible[0].name, "search_tools");
 }
 
@@ -65,8 +75,16 @@ fn gateway_argument_parsers_accept_valid_arguments() {
         "limit": 3
     }))
     .unwrap();
-    assert_eq!(search.query, "find github repositories");
+    assert_eq!(search.query.as_deref(), Some("find github repositories"));
+    assert_eq!(search.upstream, None);
     assert_eq!(search.limit, 3);
+
+    let upstream_search = parse_search_tools_arguments(&json!({
+        "upstream": "github"
+    }))
+    .unwrap();
+    assert_eq!(upstream_search.query, None);
+    assert_eq!(upstream_search.upstream.as_deref(), Some("github"));
 
     let describe = parse_describe_tools_arguments(&json!({
         "names": ["github_search"]

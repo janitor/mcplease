@@ -195,6 +195,68 @@ upstreams: {{}}
     );
 }
 
+#[test]
+fn tui_filters_tools_by_enabled_state() {
+    let dir = tempdir().unwrap();
+    let config_path = dir.path().join("config.yaml");
+    let db_path = dir.path().join("mcplease.db");
+    std::fs::write(
+        &config_path,
+        format!(
+            r#"version: 1
+server:
+  listen: 127.0.0.1:7331
+storage:
+  path: {}
+upstreams: {{}}
+"#,
+            db_path.display()
+        ),
+    )
+    .unwrap();
+
+    let connection = open_database(&db_path).unwrap();
+    record_known_tools(
+        &connection,
+        "github",
+        vec![
+            ("search".to_string(), Tool::new("github_search")),
+            ("create".to_string(), Tool::new("github_create")),
+        ],
+    )
+    .unwrap();
+    drop(connection);
+
+    let mut app = TuiApp::new(config_path).unwrap();
+    app.next_screen();
+    app.toggle_selected().unwrap();
+
+    assert_eq!(app.tool_state_filter(), None);
+    assert_eq!(
+        visible_tool_names(&app),
+        vec!["github_create", "github_search"]
+    );
+
+    app.cycle_tool_state_filter();
+    assert_eq!(app.tool_state_filter(), Some("enabled"));
+    assert_eq!(visible_tool_names(&app), vec!["github_search"]);
+
+    app.cycle_tool_state_filter();
+    assert_eq!(app.tool_state_filter(), Some("disabled"));
+    assert_eq!(visible_tool_names(&app), vec!["github_create"]);
+
+    app.cycle_tool_state_filter();
+    assert_eq!(app.tool_state_filter(), None);
+    assert_eq!(
+        visible_tool_names(&app),
+        vec!["github_create", "github_search"]
+    );
+
+    app.cycle_tool_state_filter();
+    app.reset_tool_filters();
+    assert_eq!(app.tool_state_filter(), None);
+}
+
 fn visible_tool_names(app: &TuiApp) -> Vec<&str> {
     app.visible_tool_rows()
         .into_iter()

@@ -35,7 +35,7 @@ use crate::{
     tool_search::ToolSearchIndex,
     tool_surface::{
         parse_call_tool_arguments, parse_describe_tools_arguments, parse_search_tools_arguments,
-        ToolSurface, CALL_TOOL_NAME, DESCRIBE_TOOLS_NAME, SEARCH_TOOLS_NAME,
+        ToolSurface, CALL_TOOL_NAME, DESCRIBE_TOOLS_NAME, LIST_UPSTREAMS_NAME, SEARCH_TOOLS_NAME,
     },
 };
 
@@ -295,8 +295,10 @@ async fn handle_gateway_tool_call(
                 )));
             };
             let (result, stats_success, error_message) =
-                match tokio::task::spawn_blocking(move || index.search(&args.query, args.limit))
-                    .await
+                match tokio::task::spawn_blocking(move || {
+                    index.search(args.query.as_deref(), args.upstream.as_deref(), args.limit)
+                })
+                .await
                 {
                     Ok(Ok(hits)) => {
                         let text = serde_json::to_string_pretty(&hits)
@@ -420,6 +422,36 @@ async fn handle_gateway_tool_call(
                 outcome.error_message.clone(),
             );
             Some(outcome.response)
+        }
+        LIST_UPSTREAMS_NAME => {
+            let started = Instant::now();
+            let namespace = tool_namespace(LIST_UPSTREAMS_NAME);
+            let upstreams = {
+                let router = state.router.read().await;
+                router.active_namespaces().into_iter().collect::<Vec<_>>()
+            };
+            record_tool_call(
+                &state.stats,
+                client_name,
+                LIST_UPSTREAMS_NAME,
+                &namespace,
+                started.elapsed(),
+                true,
+                None,
+            );
+            let text =
+                serde_json::to_string_pretty(&upstreams).unwrap_or_else(|_| "[]".to_string());
+            Some(json_response(success(
+                id,
+                json!({
+                    "content": [{
+                        "type": "text",
+                        "text": text
+                    }],
+                    "structuredContent": {"upstreams": upstreams},
+                    "isError": false
+                }),
+            )))
         }
         _ => None,
     }

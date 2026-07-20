@@ -11,6 +11,7 @@ use crate::{
 pub const SEARCH_TOOLS_NAME: &str = "search_tools";
 pub const DESCRIBE_TOOLS_NAME: &str = "describe_tools";
 pub const CALL_TOOL_NAME: &str = "call_tool";
+pub const LIST_UPSTREAMS_NAME: &str = "list_upstreams";
 
 #[derive(Clone)]
 pub enum ToolSurface {
@@ -40,7 +41,8 @@ impl ToolSurface {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchToolsArgs {
-    pub query: String,
+    pub query: Option<String>,
+    pub upstream: Option<String>,
     pub limit: usize,
 }
 
@@ -60,6 +62,7 @@ pub fn gateway_tools() -> Vec<Tool> {
         search_tools_definition(),
         describe_tools_definition(),
         call_tool_definition(),
+        list_upstreams_definition(),
     ]
 }
 
@@ -67,12 +70,18 @@ pub fn parse_search_tools_arguments(value: &Value) -> Result<SearchToolsArgs> {
     let query = value
         .get("query")
         .and_then(Value::as_str)
-        .ok_or_else(|| McpleaseError::InvalidConfig("search_tools requires query".into()))?
-        .trim()
-        .to_string();
-    if query.is_empty() {
+        .map(str::trim)
+        .filter(|query| !query.is_empty())
+        .map(str::to_string);
+    let upstream = value
+        .get("upstream")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|upstream| !upstream.is_empty())
+        .map(str::to_string);
+    if query.is_none() && upstream.is_none() {
         return Err(McpleaseError::InvalidConfig(
-            "search_tools query cannot be empty".into(),
+            "search_tools requires query or upstream".into(),
         ));
     }
     let limit = value
@@ -80,16 +89,18 @@ pub fn parse_search_tools_arguments(value: &Value) -> Result<SearchToolsArgs> {
         .and_then(Value::as_u64)
         .unwrap_or(8)
         .clamp(1, 25) as usize;
-    Ok(SearchToolsArgs { query, limit })
+    Ok(SearchToolsArgs {
+        query,
+        upstream,
+        limit,
+    })
 }
 
 pub fn parse_describe_tools_arguments(value: &Value) -> Result<DescribeToolsArgs> {
     let names = value
         .get("names")
         .and_then(Value::as_array)
-        .ok_or_else(|| {
-            McpleaseError::InvalidConfig("describe_tools requires names".into())
-        })?
+        .ok_or_else(|| McpleaseError::InvalidConfig("describe_tools requires names".into()))?
         .iter()
         .map(|value| {
             value.as_str().map(str::to_string).ok_or_else(|| {
@@ -122,6 +133,10 @@ fn search_tools_definition() -> Tool {
                     "type": "string",
                     "description": "Natural language description of the task or capability needed."
                 },
+                "upstream": {
+                    "type": "string",
+                    "description": "Restrict results to one upstream namespace. Can be used without query to list tools from that upstream."
+                },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
@@ -129,7 +144,6 @@ fn search_tools_definition() -> Tool {
                     "description": "Maximum number of tool candidates to return. Defaults to 8."
                 }
             },
-            "required": ["query"],
             "additionalProperties": false
         }),
         output_schema: None,
@@ -182,6 +196,25 @@ fn call_tool_definition() -> Tool {
                 }
             },
             "required": ["name"],
+            "additionalProperties": false
+        }),
+        output_schema: None,
+        annotations: None,
+        extra: Default::default(),
+    }
+}
+
+fn list_upstreams_definition() -> Tool {
+    Tool {
+        name: LIST_UPSTREAMS_NAME.to_string(),
+        title: Some("List MCP upstreams".to_string()),
+        description: Some(
+            "Return the active upstream namespaces available through this mcplease server."
+                .to_string(),
+        ),
+        input_schema: json!({
+            "type": "object",
+            "properties": {},
             "additionalProperties": false
         }),
         output_schema: None,
