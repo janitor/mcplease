@@ -275,14 +275,26 @@ fn protected_resource_metadata_url_uses_upstream_origin() {
 }
 
 #[test]
-fn authorization_server_metadata_url_uses_upstream_origin() {
-    let upstream_url = Url::parse("https://mcp.fibery.io/mcp").unwrap();
+fn authorization_server_metadata_url_uses_issuer_origin() {
+    let issuer_url = Url::parse("https://mcp.fibery.io").unwrap();
 
-    let metadata_url = authorization_server_metadata_url(&upstream_url);
+    let metadata_url = authorization_server_metadata_url(&issuer_url);
 
     assert_eq!(
         metadata_url.as_str(),
         "https://mcp.fibery.io/.well-known/oauth-authorization-server"
+    );
+}
+
+#[test]
+fn authorization_server_metadata_url_appends_to_issuer_path() {
+    let issuer_url = Url::parse("https://mcp-platform-dev.wargaming.net/microsoft").unwrap();
+
+    let metadata_url = authorization_server_metadata_url(&issuer_url);
+
+    assert_eq!(
+        metadata_url.as_str(),
+        "https://mcp-platform-dev.wargaming.net/microsoft/.well-known/oauth-authorization-server"
     );
 }
 

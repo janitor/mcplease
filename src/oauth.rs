@@ -166,7 +166,13 @@ pub struct OAuthClientCredentials {
 
 pub fn authorization_server_metadata_url(issuer_url: &Url) -> Url {
     let mut metadata_url = issuer_url.clone();
-    metadata_url.set_path("/.well-known/oauth-authorization-server");
+    let path = metadata_url.path().trim_end_matches('/');
+    let well_known_path = if path.is_empty() {
+        "/.well-known/oauth-authorization-server".to_string()
+    } else {
+        format!("{path}/.well-known/oauth-authorization-server")
+    };
+    metadata_url.set_path(&well_known_path);
     metadata_url.set_query(None);
     metadata_url.set_fragment(None);
     metadata_url
