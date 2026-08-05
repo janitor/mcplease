@@ -2,7 +2,8 @@ use std::time::{Duration, Instant};
 
 use mcplease::{
     oauth::{
-        authorization_server_metadata_url, canonical_mcp_resource_uri, format_oauth_timestamp,
+        authorization_server_metadata_candidates, authorization_server_metadata_url,
+        canonical_mcp_resource_uri, format_oauth_timestamp,
         oauth_client_from_env, oauth_env_key, parse_resource_metadata_url, pkce_s256_challenge,
         protected_resource_matches_upstream, protected_resource_metadata_candidates,
         protected_resource_metadata_url, select_oauth_scopes, BearerTokenProvider,
@@ -287,14 +288,33 @@ fn authorization_server_metadata_url_uses_issuer_origin() {
 }
 
 #[test]
-fn authorization_server_metadata_url_appends_to_issuer_path() {
+fn authorization_server_metadata_candidates_prefer_rfc8414_then_path_append() {
     let issuer_url = Url::parse("https://mcp-platform-dev.wargaming.net/microsoft").unwrap();
 
-    let metadata_url = authorization_server_metadata_url(&issuer_url);
+    let candidates = authorization_server_metadata_candidates(&issuer_url);
 
     assert_eq!(
-        metadata_url.as_str(),
-        "https://mcp-platform-dev.wargaming.net/microsoft/.well-known/oauth-authorization-server"
+        candidates
+            .iter()
+            .map(Url::as_str)
+            .collect::<Vec<_>>(),
+        vec![
+            "https://mcp-platform-dev.wargaming.net/.well-known/oauth-authorization-server/microsoft",
+            "https://mcp-platform-dev.wargaming.net/microsoft/.well-known/oauth-authorization-server",
+            "https://mcp-platform-dev.wargaming.net/.well-known/oauth-authorization-server",
+        ]
+    );
+}
+
+#[test]
+fn authorization_server_metadata_candidates_fall_back_to_origin_for_path_issuers() {
+    let issuer_url = Url::parse("https://mcp.fibery.io/mcp").unwrap();
+
+    let candidates = authorization_server_metadata_candidates(&issuer_url);
+
+    assert_eq!(
+        candidates.last().map(Url::as_str),
+        Some("https://mcp.fibery.io/.well-known/oauth-authorization-server")
     );
 }
 

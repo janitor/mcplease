@@ -165,17 +165,52 @@ pub struct OAuthClientCredentials {
 }
 
 pub fn authorization_server_metadata_url(issuer_url: &Url) -> Url {
-    let mut metadata_url = issuer_url.clone();
-    let path = metadata_url.path().trim_end_matches('/');
-    let well_known_path = if path.is_empty() {
+    authorization_server_metadata_candidates(issuer_url)
+        .into_iter()
+        .next()
+        .expect("authorization server metadata candidates are never empty")
+}
+
+pub fn authorization_server_metadata_candidates(issuer_url: &Url) -> Vec<Url> {
+    let path = issuer_url.path().trim_end_matches('/');
+    let mut candidates = Vec::new();
+
+    let mut rfc8414 = issuer_url.clone();
+    let rfc8414_path = if path.is_empty() {
         "/.well-known/oauth-authorization-server".to_string()
     } else {
-        format!("{path}/.well-known/oauth-authorization-server")
+        format!("/.well-known/oauth-authorization-server{path}")
     };
-    metadata_url.set_path(&well_known_path);
-    metadata_url.set_query(None);
-    metadata_url.set_fragment(None);
-    metadata_url
+    rfc8414.set_path(&rfc8414_path);
+    rfc8414.set_query(None);
+    rfc8414.set_fragment(None);
+    candidates.push(rfc8414);
+
+    if !path.is_empty() {
+        let mut path_append = issuer_url.clone();
+        path_append.set_path(&format!("{path}/.well-known/oauth-authorization-server"));
+        path_append.set_query(None);
+        path_append.set_fragment(None);
+        if !candidates
+            .iter()
+            .any(|url| url.as_str() == path_append.as_str())
+        {
+            candidates.push(path_append);
+        }
+
+        let mut origin = issuer_url.clone();
+        origin.set_path("/.well-known/oauth-authorization-server");
+        origin.set_query(None);
+        origin.set_fragment(None);
+        if !candidates
+            .iter()
+            .any(|url| url.as_str() == origin.as_str())
+        {
+            candidates.push(origin);
+        }
+    }
+
+    candidates
 }
 
 pub async fn login_http_upstream(
@@ -411,20 +446,34 @@ async fn fetch_authorization_server_metadata(
     authorization_server: &Url,
     http_timeout: std::time::Duration,
 ) -> Result<AuthorizationServerMetadata> {
-    let metadata_url = authorization_server_metadata_url(authorization_server);
-    send_oauth_request(client.get(metadata_url), http_timeout)
-        .await?
-        .error_for_status()
-        .map_err(|source| McpleaseError::UpstreamHttp {
-            namespace: "oauth".to_string(),
-            source,
-        })?
-        .json()
-        .await
-        .map_err(|source| McpleaseError::UpstreamHttp {
-            namespace: "oauth".to_string(),
-            source,
-        })
+    let mut last_error = None;
+    for metadata_url in authorization_server_metadata_candidates(authorization_server) {
+        match send_oauth_request(client.get(metadata_url), http_timeout).await {
+            Ok(response) => match response.error_for_status() {
+                Ok(response) => match response.json().await {
+                    Ok(metadata) => return Ok(metadata),
+                    Err(source) => {
+                        last_error = Some(McpleaseError::UpstreamHttp {
+                            namespace: "oauth".to_string(),
+                            source,
+                        });
+                    }
+                },
+                Err(source) => {
+                    last_error = Some(McpleaseError::UpstreamHttp {
+                        namespace: "oauth".to_string(),
+                        source,
+                    });
+                }
+            },
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| {
+        McpleaseError::InvalidConfig(format!(
+            "no OAuth authorization server metadata found for {authorization_server}"
+        ))
+    }))
 }
 
 async fn register_client(
