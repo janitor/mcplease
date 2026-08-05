@@ -774,7 +774,16 @@ impl BearerTokenProvider for DatabaseOAuthTokenProvider {
             return Ok(Some(token.access_token));
         };
 
-        let refreshed = refresh_token_sync(&token, &client, &refresh_token, self.http_timeout)?;
+        let refreshed = match refresh_token_sync(&token, &client, &refresh_token, self.http_timeout)
+        {
+            Ok(token) => token,
+            Err(_) => {
+                return Err(McpleaseError::UpstreamAuthRequired {
+                    namespace: namespace.to_string(),
+                    metadata: String::new(),
+                });
+            }
+        };
         store.save(&refreshed)?;
         Ok(Some(refreshed.access_token))
     }

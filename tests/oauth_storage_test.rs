@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use mcplease::{
+    error::McpleaseError,
     oauth::{
         authorization_server_metadata_candidates, authorization_server_metadata_url,
         canonical_mcp_resource_uri, format_oauth_timestamp,
@@ -477,7 +478,70 @@ async fn database_provider_refresh_times_out_slow_authorization_metadata() {
         .unwrap_err();
 
     assert!(started.elapsed() < Duration::from_secs(1));
-    assert!(error.to_string().contains("timed out"));
+    assert!(
+        matches!(
+            &error,
+            McpleaseError::UpstreamAuthRequired { namespace, .. } if namespace == "gitlab"
+        ),
+        "expected UpstreamAuthRequired, got {error}"
+    );
+}
+
+#[tokio::test]
+async fn database_provider_maps_failed_refresh_to_auth_required() {
+    let auth_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/.well-known/oauth-authorization-server"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "authorization_endpoint": format!("{}/oauth/authorize", auth_server.uri()),
+            "token_endpoint": format!("{}/oauth/token", auth_server.uri())
+        })))
+        .expect(1)
+        .mount(&auth_server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+            "error": "invalid_grant"
+        })))
+        .expect(1)
+        .mount(&auth_server)
+        .await;
+
+    let file = NamedTempFile::new().unwrap();
+    let store = OAuthTokenStore::new(open_database(file.path()).unwrap());
+    store
+        .save_client(&OAuthClient {
+            authorization_server: auth_server.uri(),
+            client_id: "client-1".to_string(),
+            client_secret: None,
+        })
+        .unwrap();
+    store
+        .save(&OAuthToken {
+            namespace: "ai-search-prod".to_string(),
+            resource_uri: "https://ai-search-mcp.wargaming.net/mcp".to_string(),
+            authorization_server: auth_server.uri(),
+            access_token: "access-1".to_string(),
+            refresh_token: Some("refresh-1".to_string()),
+            token_type: "Bearer".to_string(),
+            scope: Some("openid".to_string()),
+            expires_at: Some("2026-07-01T00:00:00Z".to_string()),
+        })
+        .unwrap();
+
+    let provider = DatabaseOAuthTokenProvider::new(file.path().to_path_buf());
+    let error = provider
+        .bearer_token(
+            "ai-search-prod",
+            "https://ai-search-mcp.wargaming.net/mcp",
+        )
+        .unwrap_err();
+
+    assert!(matches!(
+        error,
+        McpleaseError::UpstreamAuthRequired { namespace, .. } if namespace == "ai-search-prod"
+    ));
 }
 
 #[test]
