@@ -4,12 +4,11 @@ use mcplease::{
     error::McpleaseError,
     oauth::{
         authorization_server_metadata_candidates, authorization_server_metadata_url,
-        canonical_mcp_resource_uri, format_oauth_timestamp,
-        oauth_client_from_env, oauth_env_key, parse_resource_metadata_url, pkce_s256_challenge,
-        protected_resource_matches_upstream, protected_resource_metadata_candidates,
-        protected_resource_metadata_url, select_oauth_scopes, BearerTokenProvider,
-        DatabaseOAuthTokenProvider, OAuthClient, OAuthToken, OAuthTokenStore,
-        ProtectedResourceMetadata,
+        canonical_mcp_resource_uri, format_oauth_timestamp, oauth_client_from_env, oauth_env_key,
+        parse_resource_metadata_url, pkce_s256_challenge, protected_resource_matches_upstream,
+        protected_resource_metadata_candidates, protected_resource_metadata_url,
+        select_oauth_scopes, BearerTokenProvider, DatabaseOAuthTokenProvider, OAuthClient,
+        OAuthToken, OAuthTokenStore, ProtectedResourceMetadata,
     },
     storage::open_database,
 };
@@ -532,10 +531,7 @@ async fn database_provider_maps_failed_refresh_to_auth_required() {
 
     let provider = DatabaseOAuthTokenProvider::new(file.path().to_path_buf());
     let error = provider
-        .bearer_token(
-            "ai-search-prod",
-            "https://ai-search-mcp.wargaming.net/mcp",
-        )
+        .bearer_token("ai-search-prod", "https://ai-search-mcp.wargaming.net/mcp")
         .unwrap_err();
 
     assert!(matches!(

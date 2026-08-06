@@ -43,6 +43,9 @@ pub struct HttpUpstream {
     client: reqwest::Client,
     // MCP HTTP servers can assign a session id during initialize. Later requests must echo it.
     session_id: Mutex<Option<HeaderValue>>,
+    // One shared upstream session cannot safely serve multiple in-flight MCP requests.
+    request_lock: Mutex<()>,
+    next_request_id: Mutex<u64>,
     bearer_token_provider: Option<Arc<dyn BearerTokenProvider>>,
     timeouts: HttpUpstreamTimeouts,
 }
@@ -122,6 +125,8 @@ impl HttpUpstream {
             headers: header_map,
             client: reqwest::Client::new(),
             session_id: Mutex::new(None),
+            request_lock: Mutex::new(()),
+            next_request_id: Mutex::new(0),
             bearer_token_provider,
             timeouts,
         }
@@ -155,6 +160,13 @@ impl HttpUpstream {
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value> {
+        let _guard = self.request_lock.lock().await;
+        let request_id = {
+            let mut next_id = self.next_request_id.lock().await;
+            *next_id += 1;
+            *next_id
+        };
+
         let header_names: Vec<_> = self
             .headers
             .keys()
@@ -169,8 +181,7 @@ impl HttpUpstream {
         );
         let body = json!({
             "jsonrpc": "2.0",
-            // HTTP requests are one-at-a-time from this transport's perspective, so a fixed id is enough.
-            "id": 1,
+            "id": request_id,
             "method": method,
             "params": params
         });
@@ -247,6 +258,8 @@ impl HttpUpstream {
     }
 
     async fn notify(&self, method: &str) -> Result<()> {
+        let _guard = self.request_lock.lock().await;
+
         let header_names: Vec<_> = self
             .headers
             .keys()
@@ -415,6 +428,7 @@ impl UpstreamTransport for HttpUpstream {
     }
 
     async fn shutdown(&self) -> Result<()> {
+        let _guard = self.request_lock.lock().await;
         let session_id = self.session_id.lock().await.clone();
         let Some(session_id) = session_id else {
             return Ok(());

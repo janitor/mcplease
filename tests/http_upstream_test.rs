@@ -1,4 +1,9 @@
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::atomic::{AtomicUsize, Ordering},
+    sync::Arc,
+    time::Duration,
+};
 
 use mcplease::{
     oauth::{DatabaseOAuthTokenProvider, OAuthToken, OAuthTokenStore},
@@ -365,4 +370,54 @@ async fn http_upstream_shutdown_times_out_delayed_delete() {
         .await
         .expect("shutdown should have its own timeout")
         .unwrap();
+}
+
+#[tokio::test]
+async fn http_upstream_serializes_concurrent_tool_calls() {
+    let server = MockServer::start().await;
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_in_flight = Arc::new(AtomicUsize::new(0));
+
+    let in_flight_for_mock = in_flight.clone();
+    let max_in_flight_for_mock = max_in_flight.clone();
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(json!({"method": "tools/call"})))
+        .respond_with(move |_: &wiremock::Request| {
+            let current = in_flight_for_mock.fetch_add(1, Ordering::SeqCst) + 1;
+            max_in_flight_for_mock.fetch_max(current, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(50));
+            in_flight_for_mock.fetch_sub(1, Ordering::SeqCst);
+            ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {"content": [{"type": "text", "text": "ok"}]}
+            }))
+        })
+        .mount(&server)
+        .await;
+
+    let upstream = Arc::new(HttpUpstream::new(
+        "microsoft-dev",
+        format!("{}/mcp", server.uri()).parse().unwrap(),
+        BTreeMap::new(),
+    ));
+
+    let upstream_a = upstream.clone();
+    let upstream_b = upstream.clone();
+    let upstream_c = upstream.clone();
+    let (first, second, third) = tokio::join!(
+        upstream_a.call_tool("teams_list_joined_teams", json!({})),
+        upstream_b.call_tool("teams_list_chats", json!({})),
+        upstream_c.call_tool("teams_list_chats", json!({"limit": 5})),
+    );
+
+    first.unwrap();
+    second.unwrap();
+    third.unwrap();
+    assert_eq!(
+        max_in_flight.load(Ordering::SeqCst),
+        1,
+        "upstream session should serve one MCP request at a time"
+    );
 }

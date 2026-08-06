@@ -202,10 +202,7 @@ pub fn authorization_server_metadata_candidates(issuer_url: &Url) -> Vec<Url> {
         origin.set_path("/.well-known/oauth-authorization-server");
         origin.set_query(None);
         origin.set_fragment(None);
-        if !candidates
-            .iter()
-            .any(|url| url.as_str() == origin.as_str())
-        {
+        if !candidates.iter().any(|url| url.as_str() == origin.as_str()) {
             candidates.push(origin);
         }
     }
