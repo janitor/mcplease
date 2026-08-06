@@ -2,8 +2,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
 use reqwest::header::{
-    HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONNECTION, CONTENT_TYPE,
-    WWW_AUTHENTICATE,
+    HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, WWW_AUTHENTICATE,
 };
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
@@ -15,7 +14,7 @@ use crate::{
     error::{McpleaseError, Result},
     logging::redact_url,
     mcp::{JsonRpcId, JsonRpcResponse, Tool, ToolsListResult, PROTOCOL_VERSION},
-    oauth::BearerTokenProvider,
+    oauth::{parse_resource_metadata_url, BearerTokenProvider},
     upstream::UpstreamTransport,
 };
 
@@ -37,16 +36,19 @@ impl Default for HttpUpstreamTimeouts {
     }
 }
 
+struct HttpSession {
+    // MCP HTTP servers can assign a session id during initialize. Later requests must echo it.
+    session_id: Option<HeaderValue>,
+    next_request_id: u64,
+}
+
 pub struct HttpUpstream {
     namespace: String,
     url: Url,
     headers: HeaderMap,
     client: reqwest::Client,
-    // MCP HTTP servers can assign a session id during initialize. Later requests must echo it.
-    session_id: Mutex<Option<HeaderValue>>,
     // One shared upstream session cannot safely serve multiple in-flight MCP requests.
-    request_lock: Mutex<()>,
-    next_request_id: Mutex<u64>,
+    session: Mutex<HttpSession>,
     bearer_token_provider: Option<Arc<dyn BearerTokenProvider>>,
     timeouts: HttpUpstreamTimeouts,
 }
@@ -125,9 +127,10 @@ impl HttpUpstream {
             url,
             headers: header_map,
             client: reqwest::Client::new(),
-            session_id: Mutex::new(None),
-            request_lock: Mutex::new(()),
-            next_request_id: Mutex::new(0),
+            session: Mutex::new(HttpSession {
+                session_id: None,
+                next_request_id: 0,
+            }),
             bearer_token_provider,
             timeouts,
         }
@@ -161,12 +164,10 @@ impl HttpUpstream {
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value> {
-        let _guard = self.request_lock.lock().await;
-        let request_id = {
-            let mut next_id = self.next_request_id.lock().await;
-            *next_id += 1;
-            *next_id
-        };
+        let mut session = self.session.lock().await;
+        session.next_request_id += 1;
+        let request_id = session.next_request_id;
+        let session_id = session.session_id.clone();
 
         let header_names: Vec<_> = self
             .headers
@@ -193,11 +194,10 @@ impl HttpUpstream {
             .headers(self.request_headers().await?)
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json, text/event-stream")
-            .header(CONNECTION, "close")
             .header("MCP-Protocol-Version", PROTOCOL_VERSION)
             .json(&body);
 
-        if let Some(session_id) = self.session_id.lock().await.clone() {
+        if let Some(session_id) = session_id {
             request = request.header("Mcp-Session-Id", session_id);
         }
 
@@ -205,7 +205,7 @@ impl HttpUpstream {
 
         // Store the latest session id returned by the server for subsequent requests.
         if let Some(session_id) = response.headers().get("mcp-session-id").cloned() {
-            *self.session_id.lock().await = Some(session_id);
+            session.session_id = Some(session_id);
         }
 
         let status = response.status();
@@ -260,7 +260,8 @@ impl HttpUpstream {
     }
 
     async fn notify(&self, method: &str) -> Result<()> {
-        let _guard = self.request_lock.lock().await;
+        let mut session = self.session.lock().await;
+        let session_id = session.session_id.clone();
 
         let header_names: Vec<_> = self
             .headers
@@ -285,18 +286,17 @@ impl HttpUpstream {
             .headers(self.request_headers().await?)
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json, text/event-stream")
-            .header(CONNECTION, "close")
             .header("MCP-Protocol-Version", PROTOCOL_VERSION)
             .json(&body);
 
-        if let Some(session_id) = self.session_id.lock().await.clone() {
+        if let Some(session_id) = session_id {
             request = request.header("Mcp-Session-Id", session_id);
         }
 
         let response = send_with_timeout(&self.namespace, request, self.timeouts.request).await?;
 
         if let Some(session_id) = response.headers().get("mcp-session-id").cloned() {
-            *self.session_id.lock().await = Some(session_id);
+            session.session_id = Some(session_id);
         }
 
         let status = response.status();
@@ -361,37 +361,49 @@ fn parse_json_rpc_response(
 }
 
 fn parse_sse_response(body: &str, expected_id: u64) -> Result<JsonRpcResponse> {
-    let mut responses = Vec::new();
+    let mut data_lines = Vec::new();
+    let mut matched = None;
+    let mut saw_response = false;
 
-    for line in body.lines() {
-        let Some(data) = line.trim_start().strip_prefix("data:") else {
+    for line in body.lines().chain(std::iter::once("")) {
+        if line.is_empty() {
+            if data_lines.is_empty() {
+                continue;
+            }
+            let payload = data_lines.join("\n");
+            data_lines.clear();
+            let Ok(response) = serde_json::from_str::<JsonRpcResponse>(&payload) else {
+                continue;
+            };
+            if response.result.is_none() && response.error.is_none() {
+                continue;
+            }
+            saw_response = true;
+            if json_rpc_ids_match(expected_id, &response.id) {
+                matched = Some(response);
+                break;
+            }
             continue;
-        };
-        let payload = data.trim_start();
-        let Ok(response) = serde_json::from_str::<JsonRpcResponse>(payload) else {
-            continue;
-        };
-        if response.result.is_some() || response.error.is_some() {
-            responses.push(response);
+        }
+
+        if let Some(data) = line.trim_start().strip_prefix("data:") {
+            data_lines.push(data.trim_start().to_string());
         }
     }
 
-    if responses.is_empty() {
-        return Err(McpleaseError::InvalidConfig(
-            "SSE response did not contain JSON-RPC responses".to_string(),
-        ));
-    }
-
-    if let Some(response) = responses
-        .into_iter()
-        .find(|response| json_rpc_ids_match(expected_id, &response.id))
-    {
+    if let Some(response) = matched {
         return Ok(response);
     }
 
-    Err(McpleaseError::InvalidConfig(format!(
-        "SSE response did not contain JSON-RPC response for id {expected_id}"
-    )))
+    if saw_response {
+        return Err(McpleaseError::InvalidConfig(format!(
+            "SSE response did not contain JSON-RPC response for id {expected_id}"
+        )));
+    }
+
+    Err(McpleaseError::InvalidConfig(
+        "SSE response did not contain JSON-RPC responses".to_string(),
+    ))
 }
 
 fn validate_response_id(response: JsonRpcResponse, expected_id: u64) -> Result<JsonRpcResponse> {
@@ -454,9 +466,8 @@ impl UpstreamTransport for HttpUpstream {
     }
 
     async fn shutdown(&self) -> Result<()> {
-        let _guard = self.request_lock.lock().await;
-        let session_id = self.session_id.lock().await.clone();
-        let Some(session_id) = session_id else {
+        let mut session = self.session.lock().await;
+        let Some(session_id) = session.session_id.take() else {
             return Ok(());
         };
 
@@ -500,8 +511,6 @@ impl UpstreamTransport for HttpUpstream {
         }
     }
 }
-
-use crate::oauth::parse_resource_metadata_url;
 
 fn oauth_resource_metadata(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(WWW_AUTHENTICATE)?.to_str().ok()?;

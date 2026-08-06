@@ -459,3 +459,59 @@ async fn http_upstream_sse_response_selects_matching_json_rpc_id() {
 
     assert_eq!(result["content"][0]["text"], "ok");
 }
+
+#[tokio::test]
+async fn http_upstream_sse_joins_multiline_data_within_event() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(json!({"method": "tools/call"})))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(
+                    "event: message\n\
+                     data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[\n\
+                     data: {\"type\":\"text\",\"text\":\"ok\"}]}}\n\n",
+                ),
+        )
+        .mount(&server)
+        .await;
+
+    let upstream = HttpUpstream::new(
+        "microsoft-dev",
+        format!("{}/mcp", server.uri()).parse().unwrap(),
+        BTreeMap::new(),
+    );
+    let result = upstream.call_tool("search", json!({})).await.unwrap();
+
+    assert_eq!(result["content"][0]["text"], "ok");
+}
+
+#[tokio::test]
+async fn http_upstream_rejects_mismatched_json_rpc_id() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(json!({"method": "tools/call"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "result": {"content": [{"type": "text", "text": "wrong"}]}
+        })))
+        .mount(&server)
+        .await;
+
+    let upstream = HttpUpstream::new(
+        "microsoft-dev",
+        format!("{}/mcp", server.uri()).parse().unwrap(),
+        BTreeMap::new(),
+    );
+    let error = upstream
+        .call_tool("teams_list_joined_teams", json!({}))
+        .await
+        .unwrap_err()
+        .to_string();
+
+    assert!(error.contains("did not match request id"));
+}
