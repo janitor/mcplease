@@ -2,7 +2,8 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
 use reqwest::header::{
-    HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, WWW_AUTHENTICATE,
+    HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONNECTION, CONTENT_TYPE,
+    WWW_AUTHENTICATE,
 };
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
@@ -13,7 +14,7 @@ use url::Url;
 use crate::{
     error::{McpleaseError, Result},
     logging::redact_url,
-    mcp::{JsonRpcResponse, Tool, ToolsListResult, PROTOCOL_VERSION},
+    mcp::{JsonRpcId, JsonRpcResponse, Tool, ToolsListResult, PROTOCOL_VERSION},
     oauth::BearerTokenProvider,
     upstream::UpstreamTransport,
 };
@@ -192,6 +193,7 @@ impl HttpUpstream {
             .headers(self.request_headers().await?)
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json, text/event-stream")
+            .header(CONNECTION, "close")
             .header("MCP-Protocol-Version", PROTOCOL_VERSION)
             .json(&body);
 
@@ -245,7 +247,7 @@ impl HttpUpstream {
                 namespace: self.namespace.clone(),
                 source,
             })?;
-        let rpc = parse_json_rpc_response(&text, &content_type)?;
+        let rpc = parse_json_rpc_response(&text, &content_type, request_id)?;
 
         if let Some(error) = rpc.error {
             return Err(McpleaseError::UpstreamJsonRpc {
@@ -283,6 +285,7 @@ impl HttpUpstream {
             .headers(self.request_headers().await?)
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json, text/event-stream")
+            .header(CONNECTION, "close")
             .header("MCP-Protocol-Version", PROTOCOL_VERSION)
             .json(&body);
 
@@ -337,53 +340,76 @@ async fn send_with_timeout(
     }
 }
 
-fn parse_json_rpc_response(body: &str, content_type: &str) -> Result<JsonRpcResponse> {
-    // MCP-over-HTTP may return either plain JSON or a small Server-Sent Events envelope.
-    let payload = if content_type.starts_with("text/event-stream") {
-        parse_sse_data(body)?
-    } else {
-        body.to_string()
-    };
+fn parse_json_rpc_response(
+    body: &str,
+    content_type: &str,
+    expected_id: u64,
+) -> Result<JsonRpcResponse> {
+    if content_type.starts_with("text/event-stream") {
+        return parse_sse_response(body, expected_id);
+    }
 
-    match serde_json::from_str(&payload) {
-        Ok(response) => Ok(response),
-        Err(error) if !content_type.starts_with("text/event-stream") => {
+    match serde_json::from_str(body) {
+        Ok(response) => validate_response_id(response, expected_id),
+        Err(error) => {
             // Some servers omit the SSE content-type, so try the SSE parser before failing.
-            let sse_payload = parse_sse_data(body);
-            match sse_payload {
-                Ok(payload) => serde_json::from_str(&payload).map_err(|sse_error| {
-                    McpleaseError::InvalidConfig(format!(
-                        "invalid SSE JSON-RPC response: {sse_error}"
-                    ))
-                }),
-                Err(_) => Err(McpleaseError::InvalidConfig(format!(
-                    "invalid JSON-RPC response: {error}"
-                ))),
-            }
+            parse_sse_response(body, expected_id).map_err(|_| {
+                McpleaseError::InvalidConfig(format!("invalid JSON-RPC response: {error}"))
+            })
         }
-        Err(error) => Err(McpleaseError::InvalidConfig(format!(
-            "invalid JSON-RPC response: {error}"
-        ))),
     }
 }
 
-fn parse_sse_data(body: &str) -> Result<String> {
-    let mut data_lines = Vec::new();
+fn parse_sse_response(body: &str, expected_id: u64) -> Result<JsonRpcResponse> {
+    let mut responses = Vec::new();
 
     for line in body.lines() {
-        // SSE payload lines look like `data: {...}`; comments/event ids are ignored.
-        if let Some(data) = line.trim_start().strip_prefix("data:") {
-            data_lines.push(data.trim_start());
+        let Some(data) = line.trim_start().strip_prefix("data:") else {
+            continue;
+        };
+        let payload = data.trim_start();
+        let Ok(response) = serde_json::from_str::<JsonRpcResponse>(payload) else {
+            continue;
+        };
+        if response.result.is_some() || response.error.is_some() {
+            responses.push(response);
         }
     }
 
-    if data_lines.is_empty() {
+    if responses.is_empty() {
         return Err(McpleaseError::InvalidConfig(
-            "SSE response did not contain data lines".to_string(),
+            "SSE response did not contain JSON-RPC responses".to_string(),
         ));
     }
 
-    Ok(data_lines.join("\n"))
+    if let Some(response) = responses
+        .into_iter()
+        .find(|response| json_rpc_ids_match(expected_id, &response.id))
+    {
+        return Ok(response);
+    }
+
+    Err(McpleaseError::InvalidConfig(format!(
+        "SSE response did not contain JSON-RPC response for id {expected_id}"
+    )))
+}
+
+fn validate_response_id(response: JsonRpcResponse, expected_id: u64) -> Result<JsonRpcResponse> {
+    if json_rpc_ids_match(expected_id, &response.id) {
+        return Ok(response);
+    }
+
+    Err(McpleaseError::InvalidConfig(format!(
+        "JSON-RPC response id {:?} did not match request id {expected_id}",
+        response.id
+    )))
+}
+
+fn json_rpc_ids_match(expected: u64, actual: &JsonRpcId) -> bool {
+    match actual {
+        JsonRpcId::Number(value) => *value == expected as i64,
+        JsonRpcId::String(value) => value.parse::<u64>().ok() == Some(expected),
+    }
 }
 
 #[async_trait]

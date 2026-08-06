@@ -214,7 +214,7 @@ async fn http_upstream_handles_sse_response_and_reuses_session_id() {
                 .insert_header("content-type", "text/event-stream")
                 .set_body_string(
                     "event: message\n\
-                     data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"search\",\"description\":\"Search\",\"inputSchema\":{\"type\":\"object\"}}]}}\n\n",
+                     data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"search\",\"description\":\"Search\",\"inputSchema\":{\"type\":\"object\"}}]}}\n\n",
                 ),
         )
         .expect(1)
@@ -383,14 +383,18 @@ async fn http_upstream_serializes_concurrent_tool_calls() {
     Mock::given(method("POST"))
         .and(path("/mcp"))
         .and(body_partial_json(json!({"method": "tools/call"})))
-        .respond_with(move |_: &wiremock::Request| {
+        .respond_with(move |request: &wiremock::Request| {
             let current = in_flight_for_mock.fetch_add(1, Ordering::SeqCst) + 1;
             max_in_flight_for_mock.fetch_max(current, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(50));
             in_flight_for_mock.fetch_sub(1, Ordering::SeqCst);
+            let request_id = serde_json::from_slice::<serde_json::Value>(request.body.as_slice())
+                .ok()
+                .and_then(|body| body.get("id").and_then(serde_json::Value::as_u64))
+                .unwrap_or(1);
             ResponseTemplate::new(200).set_body_json(json!({
                 "jsonrpc": "2.0",
-                "id": 1,
+                "id": request_id,
                 "result": {"content": [{"type": "text", "text": "ok"}]}
             }))
         })
@@ -420,4 +424,38 @@ async fn http_upstream_serializes_concurrent_tool_calls() {
         1,
         "upstream session should serve one MCP request at a time"
     );
+}
+
+#[tokio::test]
+async fn http_upstream_sse_response_selects_matching_json_rpc_id() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(json!({"method": "tools/call"})))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(
+                    "event: message\n\
+                     data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n\
+                     event: message\n\
+                     data: {\"jsonrpc\":\"2.0\",\"id\":99,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"wrong\"}]}}\n\n\
+                     event: message\n\
+                     data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}\n\n",
+                ),
+        )
+        .mount(&server)
+        .await;
+
+    let upstream = HttpUpstream::new(
+        "microsoft-dev",
+        format!("{}/mcp", server.uri()).parse().unwrap(),
+        BTreeMap::new(),
+    );
+    let result = upstream
+        .call_tool("teams_list_joined_teams", json!({}))
+        .await
+        .unwrap();
+
+    assert_eq!(result["content"][0]["text"], "ok");
 }
