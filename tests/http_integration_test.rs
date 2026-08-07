@@ -49,7 +49,7 @@ async fn mcplease_discovers_and_calls_fake_http_upstream() {
         .and(body_partial_json(json!({"method": "tools/list"})))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "jsonrpc": "2.0",
-            "id": 1,
+            "id": 2,
             "result": {
                 "tools": [{
                     "name": "search",
@@ -133,7 +133,7 @@ async fn discovery_sends_cached_oauth_token_from_storage() {
         .and(body_partial_json(json!({"method": "tools/list"})))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "jsonrpc": "2.0",
-            "id": 1,
+            "id": 2,
             "result": {
                 "tools": [{
                     "name": "search",

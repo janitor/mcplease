@@ -165,9 +165,19 @@ impl HttpUpstream {
 
     async fn request(&self, method: &str, params: Value) -> Result<Value> {
         let mut session = self.session.lock().await;
+        self.request_locked(&mut session, method, params, true).await
+    }
+
+    async fn request_locked(
+        &self,
+        session: &mut HttpSession,
+        method: &str,
+        params: Value,
+        allow_recovery: bool,
+    ) -> Result<Value> {
         session.next_request_id += 1;
         let request_id = session.next_request_id;
-        let session_id = session.session_id.clone();
+        let sent_session_id = session.session_id.clone();
 
         let header_names: Vec<_> = self
             .headers
@@ -185,7 +195,7 @@ impl HttpUpstream {
             "jsonrpc": "2.0",
             "id": request_id,
             "method": method,
-            "params": params
+            "params": params.clone()
         });
 
         let mut request = self
@@ -197,7 +207,7 @@ impl HttpUpstream {
             .header("MCP-Protocol-Version", PROTOCOL_VERSION)
             .json(&body);
 
-        if let Some(session_id) = session_id {
+        if let Some(session_id) = sent_session_id.clone() {
             request = request.header("Mcp-Session-Id", session_id);
         }
 
@@ -232,6 +242,23 @@ impl HttpUpstream {
             });
         }
 
+        // Streamable HTTP sessions live in upstream memory; after a restart the old id 404s.
+        if status == reqwest::StatusCode::NOT_FOUND
+            && sent_session_id.is_some()
+            && allow_recovery
+            && method != "initialize"
+        {
+            debug!(
+                namespace = %self.namespace,
+                method,
+                "stale http session, re-initializing"
+            );
+            session.session_id = None;
+            let _ = response.bytes().await;
+            Box::pin(self.handshake_locked(session)).await?;
+            return Box::pin(self.request_locked(session, method, params, false)).await;
+        }
+
         let response =
             response
                 .error_for_status()
@@ -259,8 +286,7 @@ impl HttpUpstream {
         Ok(rpc.result.unwrap_or(Value::Null))
     }
 
-    async fn notify(&self, method: &str) -> Result<()> {
-        let mut session = self.session.lock().await;
+    async fn notify_locked(&self, session: &mut HttpSession, method: &str) -> Result<()> {
         let session_id = session.session_id.clone();
 
         let header_names: Vec<_> = self
@@ -319,6 +345,24 @@ impl HttpUpstream {
             "upstream notification returned unexpected status"
         );
         Ok(())
+    }
+
+    async fn handshake_locked(&self, session: &mut HttpSession) -> Result<()> {
+        Box::pin(self.request_locked(
+            session,
+            "initialize",
+            json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {
+                    "name": "mcplease",
+                    "version": env!("CARGO_PKG_VERSION")
+                }
+            }),
+            false,
+        ))
+        .await?;
+        self.notify_locked(session, "notifications/initialized").await
     }
 }
 
@@ -427,20 +471,8 @@ fn json_rpc_ids_match(expected: u64, actual: &JsonRpcId) -> bool {
 #[async_trait]
 impl UpstreamTransport for HttpUpstream {
     async fn initialize(&self) -> Result<()> {
-        // MCP initialization is a request followed by an initialized notification.
-        self.request(
-            "initialize",
-            json!({
-                "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": {
-                    "name": "mcplease",
-                    "version": env!("CARGO_PKG_VERSION")
-                }
-            }),
-        )
-        .await?;
-        self.notify("notifications/initialized").await
+        let mut session = self.session.lock().await;
+        self.handshake_locked(&mut session).await
     }
 
     async fn list_tools(&self) -> Result<Vec<Tool>> {

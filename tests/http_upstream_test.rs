@@ -515,3 +515,189 @@ async fn http_upstream_rejects_mismatched_json_rpc_id() {
 
     assert!(error.contains("did not match request id"));
 }
+
+#[tokio::test]
+async fn http_upstream_reinitializes_after_stale_session_404() {
+    let server = MockServer::start().await;
+    let init_count = Arc::new(AtomicUsize::new(0));
+
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(json!({"method": "initialize"})))
+        .respond_with({
+            let init_count = Arc::clone(&init_count);
+            move |_request: &wiremock::Request| {
+                let attempt = init_count.fetch_add(1, Ordering::SeqCst);
+                let (request_id, session_id) = if attempt == 0 {
+                    (1, "session-old")
+                } else {
+                    (3, "session-new")
+                };
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "application/json")
+                    .insert_header("mcp-session-id", session_id)
+                    .set_body_json(json!({
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "result": {
+                            "protocolVersion": "2025-06-18",
+                            "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "fake", "version": "0.1.0"}
+                        }
+                    }))
+            }
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(header("mcp-session-id", "session-old"))
+        .and(body_partial_json(json!({"method": "tools/call"})))
+        .respond_with(
+            ResponseTemplate::new(404).set_body_json(json!({"message": "Session not found"})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(header("mcp-session-id", "session-new"))
+        .and(body_partial_json(json!({"method": "tools/call"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "result": {"content": [{"type": "text", "text": "recovered"}]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let upstream = HttpUpstream::new(
+        "creative-platform-local",
+        format!("{}/mcp", server.uri()).parse().unwrap(),
+        BTreeMap::new(),
+    );
+
+    upstream.initialize().await.unwrap();
+    let result = upstream.call_tool("list_tools", json!({})).await.unwrap();
+
+    assert_eq!(result["content"][0]["text"], "recovered");
+    assert_eq!(init_count.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn http_upstream_404_without_session_does_not_reinitialize() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(json!({"method": "initialize"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "fake", "version": "0.1.0"}
+            }
+        })))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(json!({"method": "tools/list"})))
+        .respond_with(
+            ResponseTemplate::new(404).set_body_json(json!({"message": "Session not found"})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let upstream = HttpUpstream::new(
+        "creative-platform-local",
+        format!("{}/mcp", server.uri()).parse().unwrap(),
+        BTreeMap::new(),
+    );
+
+    let error = upstream.list_tools().await.unwrap_err().to_string();
+    assert!(error.contains("404"));
+}
+
+#[tokio::test]
+async fn http_upstream_stale_session_recovery_retries_only_once() {
+    let server = MockServer::start().await;
+    let init_count = Arc::new(AtomicUsize::new(0));
+
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(json!({"method": "initialize"})))
+        .respond_with({
+            let init_count = Arc::clone(&init_count);
+            move |_request: &wiremock::Request| {
+                let attempt = init_count.fetch_add(1, Ordering::SeqCst);
+                let (request_id, session_id) = if attempt == 0 {
+                    (1, "session-old")
+                } else {
+                    (3, "session-new")
+                };
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "application/json")
+                    .insert_header("mcp-session-id", session_id)
+                    .set_body_json(json!({
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "result": {
+                            "protocolVersion": "2025-06-18",
+                            "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "fake", "version": "0.1.0"}
+                        }
+                    }))
+            }
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(header("mcp-session-id", "session-old"))
+        .and(body_partial_json(json!({"method": "tools/call"})))
+        .respond_with(
+            ResponseTemplate::new(404).set_body_json(json!({"message": "Session not found"})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(header("mcp-session-id", "session-new"))
+        .and(body_partial_json(json!({"method": "tools/call"})))
+        .respond_with(
+            ResponseTemplate::new(404).set_body_json(json!({"message": "Session not found"})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let upstream = HttpUpstream::new(
+        "creative-platform-local",
+        format!("{}/mcp", server.uri()).parse().unwrap(),
+        BTreeMap::new(),
+    );
+
+    upstream.initialize().await.unwrap();
+    let error = upstream
+        .call_tool("list_tools", json!({}))
+        .await
+        .unwrap_err()
+        .to_string();
+
+    assert!(error.contains("404"));
+    assert_eq!(init_count.load(Ordering::SeqCst), 2);
+}
