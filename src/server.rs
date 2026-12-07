@@ -30,6 +30,7 @@ use crate::{
     },
     router::ToolRouter,
     session::ClientSessions,
+    skills,
     stats::{format_called_at, ToolCallEvent},
     tool_policy::{disabled_tool_names, is_tool_disabled},
     tool_search::ToolSearchIndex,
@@ -156,6 +157,10 @@ async fn handle_mcp_post(
                     "capabilities": {
                         "tools": {
                             "listChanged": true
+                        },
+                        "resources": {},
+                        "extensions": {
+                            (skills::EXTENSION): {}
                         }
                     },
                     "serverInfo": {
@@ -227,6 +232,16 @@ async fn handle_mcp_post(
                 .await
                 .response
         }
+        "skills/list" => json_response(success(id, skills::list())),
+        "skills/get" => json_response(match skills::get(&request.params) {
+            Ok(result) => success(id, result),
+            Err(message) => error(id, -32602, message),
+        }),
+        "resources/list" => json_response(success(id, skills::resources())),
+        "resources/read" => json_response(match skills::read(&request.params) {
+            Ok(result) => success(id, result),
+            Err(message) => error(id, -32602, message),
+        }),
         other => {
             warn!(method = %other, "unknown mcp method");
             json_response(error(id, -32601, format!("method not found: {other}")))

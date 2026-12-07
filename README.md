@@ -9,6 +9,7 @@ The MVP supports:
 - local MCP HTTP endpoint;
 - HTTP upstream MCP servers;
 - `initialize`, `tools/list`, and `tools/call`;
+- Agent Skills over MCP (`io.modelcontextprotocol/skills`, SEP-2640): `skills/list`, `skills/get`, `resources/list` and `resources/read` serve the skills in `skills/` (built into the binary), now `tool-discovery`, a copy of the installed one;
 - namespaced tools such as `github.search_repositories`;
 - per-upstream headers with `${ENV_VAR}` expansion.
 - per-upstream headers and stdio env values with `op://` 1Password references.

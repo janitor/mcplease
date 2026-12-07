@@ -13,6 +13,7 @@ pub mod router;
 pub mod secrets;
 pub mod server;
 pub mod session;
+pub mod skills;
 pub mod stats;
 pub mod storage;
 pub mod tool_policy;

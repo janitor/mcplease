@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tool Discovery"
+  short_description: "Find hidden or lazy-loaded tools"
+  default_prompt: "Use $tool-discovery to find and call a tool that is not directly visible in the current session."
