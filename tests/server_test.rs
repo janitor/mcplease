@@ -739,6 +739,10 @@ async fn search_clients_learn_the_upstreams_on_connecting() {
                 named,
                 "{method} {path}: {value}"
             );
+            if method == "server/discover" {
+                let ttl = if named { 0 } else { 3_600_000 };
+                assert_eq!(value["result"]["ttlMs"], ttl, "{path}");
+            }
         }
     }
 }

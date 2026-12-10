@@ -10,7 +10,7 @@ use mcplease::{
     registry::discover,
     reload::{
         manager::UpstreamManager,
-        socket::{reload_socket_path, serve as serve_reload_socket},
+        socket::{reload_socket_path, serve as serve_reload_socket, serve_tool_changes},
         watch::watch_config,
     },
     router::ToolRouter,
@@ -295,6 +295,13 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
     tokio::spawn(async move {
         if let Err(error) = serve_reload_socket(socket_path, manager_for_socket).await {
             warn!(error = %error, "reload socket server stopped");
+        }
+    });
+    let config_path_for_changes = config_path.clone();
+    let events_for_changes = events.clone();
+    tokio::spawn(async move {
+        if let Err(error) = serve_tool_changes(&config_path_for_changes, events_for_changes).await {
+            warn!(error = %error, "tool change socket server stopped");
         }
     });
     tokio::spawn(watch_config(config_path.clone(), manager));

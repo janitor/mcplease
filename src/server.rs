@@ -217,6 +217,10 @@ async fn handle_modern_request(
         "server/discover" => {
             let mut result = modern::discover(capabilities());
             add_instructions(&mut result, state).await;
+            if state.surface.is_search_mode() {
+                // The instructions name the upstreams, and a reload changes those.
+                result["ttlMs"] = json!(0);
+            }
             success(id, result)
         }
         "subscriptions/listen" => match modern::wants_tool_changes(&request.params) {

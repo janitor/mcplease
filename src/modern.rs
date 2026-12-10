@@ -171,7 +171,7 @@ pub fn discover(capabilities: Value) -> Value {
     json!({
         "supportedVersions": SUPPORTED_VERSIONS,
         "capabilities": capabilities,
-        "ttlMs": 0, // the instructions name the upstreams, and a reload changes those
+        "ttlMs": 3_600_000,
         "cacheScope": "public"
     })
 }

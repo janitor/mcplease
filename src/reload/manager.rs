@@ -49,12 +49,6 @@ impl UpstreamManager {
         }
     }
 
-    /// For a change of the disabled tools, which the daemon reads from storage
-    /// on each request and so has nothing to reload.
-    pub async fn announce_tool_change(&self) {
-        self.events.broadcast_tools_list_changed().await;
-    }
-
     pub async fn apply_reload(&mut self) -> Result<ReloadReport> {
         let new_config = load_config(&self.config_path)?;
         let mut report = ReloadReport::default();
@@ -84,12 +78,14 @@ impl UpstreamManager {
 
         let storage_path = new_config.storage.path.clone();
 
+        let mut catalog_changed = false;
         for action in actions {
             // Each action is applied sequentially so the shared router stays easy to reason about.
             match action {
                 UpstreamAction::Stop(namespace) => {
                     self.stop_upstream(&namespace).await;
                     report.stopped.push(namespace);
+                    catalog_changed = true;
                 }
                 UpstreamAction::Start(namespace) => {
                     self.start_upstream(&new_config, &namespace, storage_path.clone(), &mut report)
@@ -97,6 +93,7 @@ impl UpstreamManager {
                 }
                 UpstreamAction::Restart(namespace) => {
                     self.stop_upstream(&namespace).await;
+                    catalog_changed = true; // even if it doesn't start again
                     self.start_upstream(&new_config, &namespace, storage_path.clone(), &mut report)
                         .await;
                     if let Some(pos) = report.started.iter().position(|name| name == &namespace) {
@@ -109,10 +106,7 @@ impl UpstreamManager {
 
         self.applied_config = new_config;
 
-        let catalog_changed = !report.started.is_empty()
-            || !report.stopped.is_empty()
-            || !report.restarted.is_empty();
-        if catalog_changed {
+        if catalog_changed || !report.started.is_empty() {
             if let Some(index) = &self.tool_search_index {
                 let documents = {
                     let router = self.router.read().await;

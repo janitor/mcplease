@@ -1,39 +1,31 @@
-use std::{
-    io::Write,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Mutex;
 
-use crate::error::{McpleaseError, Result};
+use crate::{
+    client_events::ClientEventHub,
+    error::{McpleaseError, Result},
+};
 
 use super::manager::{ReloadReport, UpstreamManager};
 
 pub const RELOAD_SOCKET_NAME: &str = "reload.sock";
 
-/// The request that only announces a tool change; an empty one is a reload.
-const TOOLS_CHANGED: &str = "tools-changed";
-
 pub fn reload_socket_path(config_path: &Path) -> PathBuf {
-    config_path
-        .parent()
-        .map(|dir| dir.join(RELOAD_SOCKET_NAME))
-        .unwrap_or_else(|| PathBuf::from(RELOAD_SOCKET_NAME))
+    config_path.with_file_name(RELOAD_SOCKET_NAME)
+}
+
+fn tool_change_socket_path(config_path: &Path) -> PathBuf {
+    config_path.with_file_name("tools-changed.sock")
 }
 
 pub async fn serve(
     socket_path: PathBuf,
     manager: std::sync::Arc<Mutex<UpstreamManager>>,
 ) -> Result<()> {
-    let _ = std::fs::remove_file(&socket_path);
-    let listener = tokio::net::UnixListener::bind(&socket_path).map_err(|source| {
-        McpleaseError::InvalidConfig(format!(
-            "failed to bind reload socket {}: {source}",
-            socket_path.display()
-        ))
-    })?;
+    let listener = bind(&socket_path)?;
 
     loop {
         let (mut stream, _) = listener.accept().await.map_err(|source| {
@@ -42,14 +34,6 @@ pub async fn serve(
         let manager = manager.clone();
 
         tokio::spawn(async move {
-            let mut request = String::new();
-            if stream.read_to_string(&mut request).await.is_err() {
-                return;
-            }
-            if request == TOOLS_CHANGED {
-                manager.lock().await.announce_tool_change().await;
-                return;
-            }
             let response = {
                 let mut manager = manager.lock().await;
                 match manager.apply_reload().await {
@@ -72,10 +56,6 @@ pub async fn request_reload(socket_path: &Path) -> Result<ReloadReport> {
             )
         })?;
 
-    stream
-        .shutdown()
-        .await
-        .map_err(|source| McpleaseError::InvalidConfig(format!("reload socket write: {source}")))?;
     let mut body = String::new();
     stream
         .read_to_string(&mut body)
@@ -93,12 +73,32 @@ pub async fn request_reload(socket_path: &Path) -> Result<ReloadReport> {
     })
 }
 
-/// Tells a running daemon that tools were disabled or enabled, so it notifies
-/// its clients. Without a daemon there is nobody to tell.
-pub fn announce_tool_change(socket_path: &Path) {
-    if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket_path) {
-        let _ = stream.write_all(TOOLS_CHANGED.as_bytes());
+/// Tells the clients about each connection from `announce_tool_change`. Apart
+/// from the reload socket, so that it neither reloads nor waits for a reload.
+pub async fn serve_tool_changes(config_path: &Path, events: ClientEventHub) -> Result<()> {
+    let listener = bind(&tool_change_socket_path(config_path))?;
+    loop {
+        listener.accept().await.map_err(|source| {
+            McpleaseError::InvalidConfig(format!("tool change socket accept: {source}"))
+        })?;
+        events.broadcast_tools_list_changed().await;
     }
+}
+
+/// Tells a running daemon that tools were disabled or enabled. Without a
+/// daemon there is nobody to tell.
+pub fn announce_tool_change(config_path: &Path) {
+    let _ = std::os::unix::net::UnixStream::connect(tool_change_socket_path(config_path));
+}
+
+fn bind(socket_path: &Path) -> Result<tokio::net::UnixListener> {
+    let _ = std::fs::remove_file(socket_path);
+    tokio::net::UnixListener::bind(socket_path).map_err(|source| {
+        McpleaseError::InvalidConfig(format!(
+            "failed to bind socket {}: {source}",
+            socket_path.display()
+        ))
+    })
 }
 
 #[derive(Debug, Deserialize)]

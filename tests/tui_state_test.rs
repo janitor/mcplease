@@ -2,7 +2,6 @@ use std::os::unix::net::UnixListener;
 
 use mcplease::{
     mcp::Tool,
-    reload::socket::reload_socket_path,
     storage::open_database,
     tool_policy::{is_tool_disabled, record_known_tools},
     tui::{Screen, TuiApp},
@@ -67,7 +66,7 @@ upstreams: {{}}
     .unwrap();
     drop(connection);
 
-    let daemon = UnixListener::bind(reload_socket_path(&config_path)).unwrap();
+    let daemon = UnixListener::bind(dir.path().join("tools-changed.sock")).unwrap();
     daemon.set_nonblocking(true).unwrap();
     let mut app = TuiApp::new(config_path).unwrap();
     app.next_screen();

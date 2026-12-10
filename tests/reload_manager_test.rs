@@ -331,3 +331,61 @@ upstreams:
         .unwrap()
         .is_empty());
 }
+
+#[tokio::test]
+async fn a_failed_restart_leaves_search_and_tells_clients() {
+    let temp = tempfile::tempdir().unwrap();
+    let config_path = temp.path().join("config.yaml");
+    // Port 1 refuses connections, so the replacement does not start.
+    let yaml = |path: &str| {
+        format!(
+            r#"
+version: 1
+server:
+  listen: 127.0.0.1:7331
+storage:
+  path: {}
+upstreams:
+  github:
+    transport: http
+    url: http://127.0.0.1:1/{path}
+"#,
+            temp.path().join("mcplease.db").display()
+        )
+    };
+    std::fs::write(&config_path, yaml("old")).unwrap();
+    let config = load_config(&config_path).unwrap();
+    let upstream: BoxedUpstream = Arc::new(ShutdownCountingUpstream {
+        shutdown_calls: Arc::new(AtomicUsize::new(0)),
+    });
+    let mut catalog = ToolCatalog::default();
+    catalog
+        .add_upstream_tools("github", vec![Tool::new("search")])
+        .unwrap();
+    let index = Arc::new(SqliteFtsToolSearchIndex::new(
+        temp.path().join("mcplease.db"),
+    ));
+    index.rebuild(&catalog.search_documents()).unwrap();
+    let router = Arc::new(RwLock::new(ToolRouter::new(
+        catalog,
+        BTreeMap::from([("github".to_string(), upstream)]),
+    )));
+    let events = ClientEventHub::new();
+    let mut client = events.subscribe("client".to_string()).await;
+    let mut manager = UpstreamManager::new(
+        router,
+        config_path.clone(),
+        config,
+        events,
+        Some(index.clone()),
+    );
+    assert_eq!(index.search(None, Some("github"), 5).unwrap().len(), 1);
+
+    std::fs::write(&config_path, yaml("new")).unwrap();
+    let report = manager.apply_reload().await.unwrap();
+
+    assert_eq!(report.unhealthy, ["github"]);
+    assert!(index.search(None, Some("github"), 5).unwrap().is_empty());
+    let event = tokio::time::timeout(Duration::from_secs(2), client.recv()).await;
+    assert!(event.unwrap().is_ok());
+}
