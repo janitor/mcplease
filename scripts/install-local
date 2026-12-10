@@ -46,6 +46,10 @@ find_identity() {
 
 fingerprint="$(find_identity)"
 if [[ -z "$fingerprint" ]]; then
+  if security find-certificate -c "$identity" "$keychain" >/dev/null 2>&1; then
+    echo "The \"$identity\" certificate is there, but its key can't be used." >&2
+    exit 1
+  fi
   create_identity
   fingerprint="$(find_identity)"
 fi
@@ -60,13 +64,17 @@ backup="$(mktemp -d)"
 finish() {
   if [[ -e "$backup/mcplease" ]]; then
     echo "The update failed; putting the previous mcplease back." >&2
-    cp -p "$backup/mcplease" "$binary.previous" && mv -f "$binary.previous" "$binary"
+    if ! { cp -p "$backup/mcplease" "$binary.previous" && mv -f "$binary.previous" "$binary"; }; then
+      echo "That failed too; it is in $backup/mcplease" >&2
+      return
+    fi
   fi
   rm -rf "$backup"
 }
 trap finish EXIT
 if [[ -e "$binary" ]]; then
-  cp -p "$binary" "$backup/mcplease"
+  cp -p "$binary" "$backup/copying"
+  mv "$backup/copying" "$backup/mcplease"
 fi
 
 HOMEBREW_NO_AUTO_UPDATE=1 brew reinstall "$formula"
