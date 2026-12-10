@@ -1,0 +1,50 @@
+#!/bin/bash
+# Installs the pushed main through Homebrew and restarts the service.
+#
+# Homebrew leaves an ad-hoc signature, which is different for every build, so
+# macOS forgets the Full Disk Access that mcplease needs for 1Password. This
+# signs the binary with a self-signed certificate from the login keychain
+# (created on the first run), and the access stays valid for later builds.
+set -euo pipefail
+
+identity="mcplease local signing"
+formula="janitor/mcplease/mcplease"
+
+# In a subshell, so the key file goes away however it ends.
+create_identity() (
+  dir="$(mktemp -d)"
+  trap 'rm -rf "$dir"' EXIT
+  password="$(/usr/bin/openssl rand -hex 16)"
+  cat >"$dir/cert.conf" <<CONF
+[req]
+distinguished_name = name
+x509_extensions = extensions
+prompt = no
+[name]
+CN = $identity
+[extensions]
+basicConstraints = critical, CA:false
+keyUsage = critical, digitalSignature
+extendedKeyUsage = critical, codeSigning
+CONF
+  /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+    -config "$dir/cert.conf" -keyout "$dir/key.pem" -out "$dir/cert.pem" 2>/dev/null
+  /usr/bin/openssl pkcs12 -export -inkey "$dir/key.pem" -in "$dir/cert.pem" \
+    -name "$identity" -passout "pass:$password" -out "$dir/identity.p12"
+  security import "$dir/identity.p12" -P "$password" -T /usr/bin/codesign \
+    -k "$HOME/Library/Keychains/login.keychain-db"
+)
+
+if ! security find-identity -p codesigning | grep -qF "\"$identity\""; then
+  create_identity
+fi
+
+HOMEBREW_NO_AUTO_UPDATE=1 brew reinstall "$formula"
+
+binary="$(brew --prefix "$formula")/bin/mcplease"
+chmod u+w "$binary"
+codesign --force --sign "$identity" --identifier mcplease "$binary"
+chmod u-w "$binary"
+codesign --display --requirements - "$binary"
+
+brew services restart "$formula"
