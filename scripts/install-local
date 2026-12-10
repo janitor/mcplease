@@ -46,8 +46,12 @@ find_identity() {
 
 fingerprint="$(find_identity)"
 if [[ -z "$fingerprint" ]]; then
-  if security find-certificate -c "$identity" "$keychain" >/dev/null 2>&1; then
-    echo "The \"$identity\" certificate is there, but its key can't be used." >&2
+  # 44 is "not found". Anything else is a certificate without a usable key, or
+  # a keychain that can't be read.
+  status=0
+  security find-certificate -c "$identity" "$keychain" >/dev/null || status=$?
+  if [[ "$status" != 44 ]]; then
+    echo "Can't use the \"$identity\" certificate, and can't tell that it is missing." >&2
     exit 1
   fi
   create_identity
