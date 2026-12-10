@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use mcplease::{
     mcp::Tool,
@@ -30,7 +30,7 @@ impl ToolSearchIndex for EmptyIndex {
 
 #[test]
 fn gateway_tools_are_small_and_stable() {
-    let tools = gateway_tools();
+    let tools = gateway_tools(&BTreeSet::new());
     let names: Vec<_> = tools.iter().map(|tool| tool.name.as_str()).collect();
 
     assert_eq!(
@@ -53,7 +53,10 @@ fn gateway_tools_are_small_and_stable() {
 fn static_surface_passes_real_tools_through() {
     let tools = vec![Tool::new("github_search")];
 
-    assert_eq!(ToolSurface::Static.visible_tools(tools.clone()), tools);
+    assert_eq!(
+        ToolSurface::Static.visible_tools(tools.clone(), &BTreeSet::new()),
+        tools
+    );
 }
 
 #[test]
@@ -62,10 +65,32 @@ fn search_surface_replaces_real_tools_with_gateway_tools() {
         index: Arc::new(EmptyIndex),
     };
 
-    let visible = surface.visible_tools(vec![Tool::new("github_search")]);
+    let visible = surface.visible_tools(vec![Tool::new("github_search")], &BTreeSet::new());
 
     assert_eq!(visible.len(), 4);
     assert_eq!(visible[0].name, "search_tools");
+}
+
+#[test]
+fn search_surface_names_the_upstreams() {
+    let search = ToolSurface::Search {
+        index: Arc::new(EmptyIndex),
+    };
+    let upstreams = BTreeSet::from(["tavily".to_string(), "github".to_string()]);
+
+    let instructions = search.instructions(&upstreams).unwrap();
+    assert!(instructions.contains("github, tavily"), "{instructions}");
+    let description = search.visible_tools(Vec::new(), &upstreams)[0]
+        .description
+        .clone()
+        .unwrap();
+    assert!(
+        description.ends_with("Available upstreams: github, tavily."),
+        "{description}"
+    );
+
+    assert_eq!(search.instructions(&BTreeSet::new()), None);
+    assert_eq!(ToolSurface::Static.instructions(&upstreams), None);
 }
 
 #[test]

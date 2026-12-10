@@ -169,24 +169,23 @@ async fn handle_mcp_post(
         return handle_modern_request(id, &headers, request, &state).await;
     }
     if request.method == "initialize" {
-        return handle_initialize(id, &request.params, &state);
+        return handle_initialize(id, &request.params, &state).await;
     }
     let client_name = resolve_client_name(&headers, &state.sessions);
     json_response(dispatch(id, &request.method, &request.params, &client_name, &state).await)
 }
 
-fn handle_initialize(id: JsonRpcId, params: &Value, state: &AppState) -> Response {
+async fn handle_initialize(id: JsonRpcId, params: &Value, state: &AppState) -> Response {
     let client_name = client_name_from_initialize(params);
     let session_id = state.sessions.register(client_name.to_string());
     debug!(client_name, %session_id, "registered mcp client session");
-    let mut response = json_response(success(
-        id,
-        json!({
-            "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": capabilities(),
-            "serverInfo": server_info()
-        }),
-    ));
+    let mut result = json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "capabilities": capabilities(),
+        "serverInfo": server_info()
+    });
+    add_instructions(&mut result, state).await;
+    let mut response = json_response(success(id, result));
     if let Ok(header_value) = HeaderValue::from_str(&session_id) {
         response
             .headers_mut()
@@ -215,7 +214,11 @@ async fn handle_modern_request(
 
     let client_name = modern::client_name(&request.params).unwrap_or(UNKNOWN_CLIENT);
     let mut response = match request.method.as_str() {
-        "server/discover" => success(id, modern::discover(capabilities())),
+        "server/discover" => {
+            let mut result = modern::discover(capabilities());
+            add_instructions(&mut result, state).await;
+            success(id, result)
+        }
         "subscriptions/listen" => match modern::wants_tool_changes(&request.params) {
             Some(tool_changes) => return listen(id, tool_changes, state).await,
             None => error(
@@ -286,6 +289,13 @@ fn sse_response(messages: impl Stream<Item = String> + Send + 'static) -> Respon
         .into_response()
 }
 
+async fn add_instructions(result: &mut Value, state: &AppState) {
+    let upstreams = state.router.read().await.active_namespaces();
+    if let Some(instructions) = state.surface.instructions(&upstreams) {
+        result["instructions"] = json!(instructions);
+    }
+}
+
 fn capabilities() -> Value {
     json!({
         "tools": {
@@ -315,9 +325,13 @@ async fn dispatch(
 ) -> JsonRpcResponse {
     match method {
         "tools/list" => {
-            let (tools, catalog_generation) = {
+            let (tools, catalog_generation, upstreams) = {
                 let router = state.router.read().await;
-                (router.catalog().list_tools(), router.catalog_generation())
+                (
+                    router.catalog().list_tools(),
+                    router.catalog_generation(),
+                    router.active_namespaces(),
+                )
             };
             let disabled = disabled_names_from_storage(state.storage_path.clone()).await;
             let tools: Vec<_> = match disabled {
@@ -327,7 +341,7 @@ async fn dispatch(
                     .collect(),
                 None => tools,
             };
-            let tools = state.surface.visible_tools(tools);
+            let tools = state.surface.visible_tools(tools, &upstreams);
             success(
                 id,
                 json!({

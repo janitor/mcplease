@@ -22,6 +22,7 @@ use std::io::Stdout;
 use crate::{
     config::{load_or_create_config, set_upstream_enabled, UpstreamConfig},
     error::{McpleaseError, Result},
+    reload::socket::{announce_tool_change, reload_socket_path},
     storage::open_database,
     tool_policy::{list_tool_rows, set_tool_disabled},
 };
@@ -252,6 +253,7 @@ impl TuiApp {
         let next = !row.disabled;
         let connection = open_database(&self.storage_path)?;
         set_tool_disabled(&connection, &row.exposed_name, next)?;
+        announce_tool_change(&reload_socket_path(&self.config_path));
         row.disabled = next;
         self.status = format!(
             "{} {}",

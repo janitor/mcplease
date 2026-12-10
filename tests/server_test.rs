@@ -659,6 +659,51 @@ async fn search_gateway_lists_active_upstreams() {
 }
 
 #[tokio::test]
+async fn search_clients_learn_the_upstreams_on_connecting() {
+    let upstreams: BTreeMap<String, BoxedUpstream> = BTreeMap::from([(
+        "github".to_string(),
+        Arc::new(FakeUpstream::default()) as BoxedUpstream,
+    )]);
+    let file = NamedTempFile::new().unwrap();
+    let service = app(
+        Arc::new(RwLock::new(ToolRouter::new(
+            ToolCatalog::default(),
+            upstreams,
+        ))),
+        ClientSessions::new(),
+        None,
+        None,
+        ClientEventHub::new(),
+        Some(Arc::new(SqliteFtsToolSearchIndex::new(
+            file.path().to_path_buf(),
+        ))),
+    );
+    let discover = json!({"_meta": {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {}
+    }});
+    for (method, params) in [("initialize", json!({})), ("server/discover", discover)] {
+        for (path, named) in [("/mcp/search", true), ("/mcp", false)] {
+            let mut request = rpc_at(path, method, params.clone());
+            if method == "server/discover" {
+                let headers = request.headers_mut();
+                headers.insert("mcp-protocol-version", "2026-07-28".parse().unwrap());
+                headers.insert("mcp-method", method.parse().unwrap());
+            }
+            let response = service.clone().oneshot(request).await.unwrap();
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let value: Value = serde_json::from_slice(&body).unwrap();
+            let instructions = value["result"]["instructions"].as_str();
+            assert_eq!(
+                instructions.is_some_and(|text| text.contains("github")),
+                named,
+                "{method} {path}: {value}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn mcp_tools_list_remains_direct_when_search_index_exists() {
     let mut catalog = ToolCatalog::default();
     catalog

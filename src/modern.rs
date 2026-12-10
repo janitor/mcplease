@@ -23,8 +23,6 @@ const INVALID_PARAMS: i64 = -32602;
 const HEADER_MISMATCH: i64 = -32020;
 const UNSUPPORTED_VERSION: i64 = -32022;
 
-const DISCOVER_TTL_MS: u64 = 3_600_000;
-
 fn meta<'a>(params: &'a Value, key: &str) -> Option<&'a Value> {
     params.get("_meta")?.get(key)
 }
@@ -173,7 +171,7 @@ pub fn discover(capabilities: Value) -> Value {
     json!({
         "supportedVersions": SUPPORTED_VERSIONS,
         "capabilities": capabilities,
-        "ttlMs": DISCOVER_TTL_MS,
+        "ttlMs": 0, // the instructions name the upstreams, and a reload changes those
         "cacheScope": "public"
     })
 }

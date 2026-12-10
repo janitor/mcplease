@@ -49,6 +49,12 @@ impl UpstreamManager {
         }
     }
 
+    /// For a change of the disabled tools, which the daemon reads from storage
+    /// on each request and so has nothing to reload.
+    pub async fn announce_tool_change(&self) {
+        self.events.broadcast_tools_list_changed().await;
+    }
+
     pub async fn apply_reload(&mut self) -> Result<ReloadReport> {
         let new_config = load_config(&self.config_path)?;
         let mut report = ReloadReport::default();

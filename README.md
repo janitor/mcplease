@@ -16,6 +16,7 @@ The MVP supports:
 - per-upstream headers with `${ENV_VAR}` expansion.
 - per-upstream headers and stdio env values with `op://` 1Password references.
 - TUI toggles for upstreams and individual tools.
+- `/mcp/search` names the running upstreams in its `instructions` and in the description of `search_tools`, so the model knows what it can search for.
 
 ## Config Path
 
@@ -78,13 +79,21 @@ upstreams:
 cargo run -- --config ./config.yaml
 ```
 
+## Update the Installed Service
+
+```bash
+scripts/install-local
+```
+
+It reinstalls the pushed `main` through Homebrew, signs the binary with a local certificate and restarts the service. Reading `op://` references needs Full Disk Access for `mcplease`; with this signature macOS keeps it across updates, while a plain `brew reinstall` loses it.
+
 ## TUI
 
 ```bash
 cargo run -- tui --config ./config.yaml
 ```
 
-Use `Tab` to switch between upstream and tool screens. Tool rows are populated from the last successful daemon discovery. Disabling a tool hides it from `tools/list` and rejects `tools/call` immediately; no reload is required.
+Use `Tab` to switch between upstream and tool screens. Tool rows are populated from the last successful daemon discovery. Disabling a tool hides it from `tools/list` and rejects `tools/call` immediately; no reload is required, and a running daemon tells its clients that the tool list changed.
 
 ## Tool Search Surface
 

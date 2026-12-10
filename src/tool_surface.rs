@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use serde_json::{json, Value};
 
@@ -20,11 +20,24 @@ pub enum ToolSurface {
 }
 
 impl ToolSurface {
-    pub fn visible_tools(&self, tools: Vec<Tool>) -> Vec<Tool> {
+    pub fn visible_tools(&self, tools: Vec<Tool>, upstreams: &BTreeSet<String>) -> Vec<Tool> {
         match self {
             Self::Static => tools,
-            Self::Search { .. } => gateway_tools(),
+            Self::Search { .. } => gateway_tools(upstreams),
         }
+    }
+
+    /// What a client should tell the model on connecting. Only for the search
+    /// surface: its tools don't show which upstreams are behind them.
+    pub fn instructions(&self, upstreams: &BTreeSet<String>) -> Option<String> {
+        if !self.is_search_mode() || upstreams.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "This server gives access to the tools of these MCP servers: {}. \
+             Find a tool with {SEARCH_TOOLS_NAME}, then run it with {CALL_TOOL_NAME}.",
+            join(upstreams)
+        ))
     }
 
     pub fn is_search_mode(&self) -> bool {
@@ -57,9 +70,14 @@ pub struct CallToolArgs {
     pub arguments: Value,
 }
 
-pub fn gateway_tools() -> Vec<Tool> {
+fn join(upstreams: &BTreeSet<String>) -> String {
+    let names: Vec<_> = upstreams.iter().map(String::as_str).collect();
+    names.join(", ")
+}
+
+pub fn gateway_tools(upstreams: &BTreeSet<String>) -> Vec<Tool> {
     vec![
-        search_tools_definition(),
+        search_tools_definition(upstreams),
         describe_tools_definition(),
         call_tool_definition(),
         list_upstreams_definition(),
@@ -121,11 +139,16 @@ pub fn parse_call_tool_arguments(value: &Value) -> Result<CallToolArgs> {
     Ok(CallToolArgs { name, arguments })
 }
 
-fn search_tools_definition() -> Tool {
+/// Names the upstreams, for clients that don't show the model `instructions`.
+fn search_tools_definition(upstreams: &BTreeSet<String>) -> Tool {
+    let mut description = "Search the hidden mcplease tool catalog and return compact candidate tools. Use when the needed tool is not already known; otherwise use call_tool.".to_string();
+    if !upstreams.is_empty() {
+        description.push_str(&format!(" Available upstreams: {}.", join(upstreams)));
+    }
     Tool {
         name: SEARCH_TOOLS_NAME.to_string(),
         title: Some("Search MCP tools".to_string()),
-        description: Some("Search the hidden mcplease tool catalog and return compact candidate tools. Use when the needed tool is not already known; otherwise use call_tool.".to_string()),
+        description: Some(description),
         input_schema: json!({
             "type": "object",
             "properties": {
