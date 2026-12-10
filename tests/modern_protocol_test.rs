@@ -49,8 +49,10 @@ impl UpstreamTransport for EchoUpstream {
     }
 
     async fn call_tool(&self, original_name: &str, arguments: Value) -> Result<Value> {
-        if original_name == "wrong_shape" {
-            return Ok(json!([]));
+        match original_name {
+            "wrong_shape" => return Ok(json!([])),
+            "structured" => return Ok(json!({"structuredContent": {"n": 1}})),
+            _ => {}
         }
         Ok(json!({
             "content": [{"type": "text", "text": arguments.to_string()}],
@@ -65,12 +67,19 @@ fn router() -> ToolRouter {
         "type": "object",
         "properties": {
             "region": {"type": "string", "x-mcp-header": "Region"},
-            "x-mcp-header": {"type": "string"}
+            "x-mcp-header": {"type": "string"},
+            "nested": {
+                "const": {"x-mcp-header": "literal"},
+                "properties": {"zone": {"type": "string", "x-mcp-header": "Zone"}}
+            }
         }
     });
     let mut catalog = ToolCatalog::default();
     catalog
-        .add_upstream_tools("github", vec![search, Tool::new("wrong_shape")])
+        .add_upstream_tools(
+            "github",
+            vec![search, Tool::new("structured"), Tool::new("wrong_shape")],
+        )
         .unwrap();
     let mut upstreams: BTreeMap<String, BoxedUpstream> = BTreeMap::new();
     upstreams.insert("github".to_string(), Arc::new(EchoUpstream));
@@ -268,7 +277,7 @@ async fn tools_call_completes_and_keeps_upstream_meta() {
 }
 
 #[tokio::test]
-async fn tools_call_stats_use_the_client_named_in_the_request() {
+async fn tools_call_stats_name_the_client_and_the_outcome() {
     let file = NamedTempFile::new().unwrap();
     let recorder = StatsRecorder::open(file.path()).unwrap();
     let service = app(
@@ -279,16 +288,32 @@ async fn tools_call_stats_use_the_client_named_in_the_request() {
         ClientEventHub::new(),
         None,
     );
-    Modern::new("tools/call", json!({"name": "github_search"}))
-        .send_to(service)
-        .await;
+    for name in ["github_search", "github_absent", "github_wrong_shape"] {
+        Modern::new("tools/call", json!({"name": name}))
+            .send_to(service.clone())
+            .await;
+    }
+    drop(service);
     recorder.shutdown();
 
-    let client: String = open_database(file.path())
-        .unwrap()
-        .query_row("SELECT client_name FROM tool_calls", [], |row| row.get(0))
+    let connection = open_database(file.path()).unwrap();
+    let mut statement = connection
+        .prepare("SELECT client_name, tool_name, success FROM tool_calls ORDER BY rowid")
         .unwrap();
-    assert_eq!(client, "modern-client");
+    let calls: Vec<(String, String, bool)> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .map(|row| row.unwrap())
+        .collect();
+    let call = |name: &str, success| ("modern-client".to_string(), name.to_string(), success);
+    assert_eq!(
+        calls,
+        [
+            call("github_search", true),
+            call("github_absent", false),
+            call("github_wrong_shape", false),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -367,9 +392,19 @@ async fn bad_tool_calls_are_protocol_errors() {
             .expect_error(StatusCode::OK, -32602)
             .await;
     }
-    Modern::new("tools/call", json!({"name": "github_wrong_shape"}))
-        .expect_error(StatusCode::OK, -32603)
-        .await;
+}
+
+#[tokio::test]
+async fn tool_results_always_have_content() {
+    let call = |name: &str| Modern::new("tools/call", json!({"name": name})).send();
+
+    let (_, value) = call("github_structured").await;
+    assert_eq!(value["result"]["content"], json!([]));
+    assert_eq!(value["result"]["structuredContent"], json!({"n": 1}));
+
+    let (_, value) = call("github_wrong_shape").await;
+    assert_eq!(value["result"]["isError"], true);
+    assert_eq!(value["result"]["resultType"], "complete");
 }
 
 #[tokio::test]
@@ -377,7 +412,14 @@ async fn listed_schemas_ask_for_no_parameter_headers() {
     let (_, value) = Modern::new("tools/list", json!({})).send().await;
     assert_eq!(
         value["result"]["tools"][0]["inputSchema"]["properties"],
-        json!({"region": {"type": "string"}, "x-mcp-header": {"type": "string"}})
+        json!({
+            "region": {"type": "string"},
+            "x-mcp-header": {"type": "string"},
+            "nested": {
+                "const": {"x-mcp-header": "literal"},
+                "properties": {"zone": {"type": "string"}}
+            }
+        })
     );
 }
 
@@ -402,6 +444,7 @@ async fn web_pages_of_other_sites_are_refused() {
     for (origin, status) in [
         ("https://example.com", StatusCode::FORBIDDEN),
         ("http://localhost.example.com", StatusCode::FORBIDDEN),
+        ("HTTPS://example.com", StatusCode::FORBIDDEN),
         ("null", StatusCode::FORBIDDEN),
         ("http://localhost:6274", StatusCode::OK),
         ("http://127.0.0.1:6274", StatusCode::OK),
@@ -420,6 +463,19 @@ async fn web_pages_of_other_sites_are_refused() {
             status == StatusCode::OK,
             "{origin}"
         );
+
+        let preflight = Request::builder()
+            .method("OPTIONS")
+            .uri("/mcp")
+            .header("origin", origin)
+            .header("access-control-request-method", "POST")
+            .body(Body::empty())
+            .unwrap();
+        let response = service(ClientEventHub::new())
+            .oneshot(preflight)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{origin}");
     }
 }
 
@@ -515,6 +571,9 @@ async fn listen_requires_a_filter() {
     for params in [
         json!({}),
         json!({"notifications": {"toolsListChanged": "true"}}),
+        json!({"notifications": {"promptsListChanged": 1}}),
+        json!({"notifications": {"resourceSubscriptions": "skill://x"}}),
+        json!({"notifications": {"resourceSubscriptions": [1]}}),
     ] {
         Modern::new("subscriptions/listen", params)
             .expect_error(StatusCode::OK, -32602)

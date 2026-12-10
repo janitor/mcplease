@@ -400,7 +400,7 @@ async fn server_answers_cors_preflight_for_root_endpoint() {
             .headers()
             .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
             .unwrap(),
-        "http://127.0.0.1:6274"
+        "*"
     );
 }
 

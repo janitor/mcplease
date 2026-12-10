@@ -23,7 +23,7 @@ use tokio::sync::{
     RwLock,
 };
 use tokio::task;
-use tower_http::cors::{AllowOrigin, CorsLayer};
+use tower_http::cors::CorsLayer;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -42,9 +42,8 @@ use crate::{
     tool_policy::{disabled_tool_names, is_tool_disabled},
     tool_search::ToolSearchIndex,
     tool_surface::{
-        gateway_tools, parse_call_tool_arguments, parse_describe_tools_arguments,
-        parse_search_tools_arguments, ToolSurface, CALL_TOOL_NAME, DESCRIBE_TOOLS_NAME,
-        LIST_UPSTREAMS_NAME, SEARCH_TOOLS_NAME,
+        parse_call_tool_arguments, parse_describe_tools_arguments, parse_search_tools_arguments,
+        ToolSurface, CALL_TOOL_NAME, DESCRIBE_TOOLS_NAME, LIST_UPSTREAMS_NAME, SEARCH_TOOLS_NAME,
     },
 };
 
@@ -99,11 +98,9 @@ pub fn app(
 
     static_routes
         .merge(search_routes)
+        .layer(CorsLayer::permissive())
+        // Outermost, so it refuses CORS preflights too.
         .layer(middleware::from_fn(refuse_other_sites))
-        .layer(
-            CorsLayer::permissive()
-                .allow_origin(AllowOrigin::predicate(|origin, _| is_local_origin(origin))),
-        )
 }
 
 /// Keeps web pages from calling tools with the user's credentials: any page in
@@ -121,7 +118,7 @@ async fn refuse_other_sites(request: Request, next: Next) -> Response {
 /// A page served from this machine, such as MCP Inspector, or an app with its
 /// own URL scheme, which no web page can claim.
 fn is_local_origin(origin: &HeaderValue) -> bool {
-    let Ok(origin) = origin.to_str() else {
+    let Ok(origin) = origin.to_str().map(str::to_ascii_lowercase) else {
         return false;
     };
     match origin.split_once("://") {
@@ -216,6 +213,7 @@ async fn handle_modern_request(
         return (StatusCode::BAD_REQUEST, Json(response)).into_response();
     }
 
+    let client_name = modern::client_name(&request.params).unwrap_or(UNKNOWN_CLIENT);
     let mut response = match request.method.as_str() {
         "server/discover" => success(id, modern::discover(capabilities())),
         "subscriptions/listen" => match modern::wants_tool_changes(&request.params) {
@@ -229,33 +227,23 @@ async fn handle_modern_request(
         "tools/call" if !is_object_or_absent(request.params.get("arguments")) => {
             error(id, -32602, "tools/call arguments must be an object")
         }
-        "tools/call" if !is_known_tool(&request.params, state).await => {
-            error(id, -32602, "unknown tool")
+        "tools/call" => {
+            let call = call_tool(id.clone(), &request.params, client_name, state).await;
+            match call.unknown_tool {
+                Some(message) => error(id, -32602, message),
+                None => call.response,
+            }
         }
-        method => {
-            let client_name = modern::client_name(&request.params).unwrap_or(UNKNOWN_CLIENT);
-            dispatch(id, method, &request.params, client_name, state).await
-        }
+        method => dispatch(id, method, &request.params, client_name, state).await,
     };
-    if let Some(result) = response.result.take() {
-        response = match modern::complete(&request.method, result, server_info()) {
-            Some(result) => success(response.id, result),
-            None => error(response.id, -32603, "upstream returned a malformed result"),
-        };
-    }
+    response.result = response
+        .result
+        .map(|result| modern::complete(&request.method, result, server_info()));
     (modern::status(response.error.as_ref()), Json(response)).into_response()
 }
 
 fn is_object_or_absent(value: Option<&Value>) -> bool {
     value.is_none_or(Value::is_object)
-}
-
-async fn is_known_tool(params: &Value, state: &AppState) -> bool {
-    let Some(name) = params.get("name").and_then(Value::as_str) else {
-        return false;
-    };
-    (state.surface.is_search_mode() && gateway_tools().iter().any(|tool| tool.name == name))
-        || state.router.read().await.call_target(name).is_ok()
 }
 
 /// The `subscriptions/listen` stream: an acknowledgment, a notification for
@@ -350,34 +338,7 @@ async fn dispatch(
                 }),
             )
         }
-        "tools/call" => {
-            let Some(name) = params.get("name").and_then(Value::as_str) else {
-                warn!("tools/call missing params.name");
-                return error(id, -32602, "tools/call requires params.name");
-            };
-            let arguments = params
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-
-            if state.surface.is_search_mode() {
-                if let Some(response) = handle_gateway_tool_call(
-                    id.clone(),
-                    name,
-                    arguments.clone(),
-                    client_name,
-                    state,
-                )
-                .await
-                {
-                    return response;
-                }
-            }
-
-            call_real_tool(id, name.to_string(), arguments, client_name, state)
-                .await
-                .response
-        }
+        "tools/call" => call_tool(id, params, client_name, state).await.response,
         "skills/list" => success(id, skills::list()),
         "skills/get" => match skills::get(params) {
             Ok(result) => success(id, result),
@@ -391,6 +352,47 @@ async fn dispatch(
         other => {
             warn!(method = %other, "unknown mcp method");
             error(id, -32601, format!("method not found: {other}"))
+        }
+    }
+}
+
+async fn call_tool(id: JsonRpcId, params: &Value, client_name: &str, state: &AppState) -> ToolCall {
+    let Some(name) = params.get("name").and_then(Value::as_str) else {
+        warn!("tools/call missing params.name");
+        return error(id, -32602, "tools/call requires params.name").into();
+    };
+    let arguments = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+
+    if state.surface.is_search_mode() {
+        if let Some(response) =
+            handle_gateway_tool_call(id.clone(), name, arguments.clone(), client_name, state).await
+        {
+            return response.into();
+        }
+    }
+
+    let outcome = call_real_tool(id, name.to_string(), arguments, client_name, state).await;
+    ToolCall {
+        unknown_tool: outcome.error_message.filter(|_| outcome.unknown_tool),
+        response: outcome.response,
+    }
+}
+
+/// The answer to a `tools/call`. An unknown tool is a tool error result to
+/// older clients and a protocol error, with this message, in 2026-07-28.
+struct ToolCall {
+    response: JsonRpcResponse,
+    unknown_tool: Option<String>,
+}
+
+impl From<JsonRpcResponse> for ToolCall {
+    fn from(response: JsonRpcResponse) -> Self {
+        Self {
+            response,
+            unknown_tool: None,
         }
     }
 }
@@ -606,6 +608,7 @@ struct ToolCallResponse {
     response: JsonRpcResponse,
     success: bool,
     error_message: Option<String>,
+    unknown_tool: bool,
 }
 
 async fn call_real_tool(
@@ -622,24 +625,24 @@ async fn call_real_tool(
             response: error(id, -32000, error_message.clone()),
             success: false,
             error_message: Some(error_message),
+            unknown_tool: false,
         };
     }
 
     let namespace = tool_namespace(&name);
     debug!(tool = %name, client = %client_name, "routing tools/call");
     let started = Instant::now();
-    let call_result = async {
-        let target = {
-            let router = state.router.read().await;
-            router.call_target(&name)?
-        };
-
-        target
+    let target = state.router.read().await.call_target(&name);
+    let unknown_tool = target.is_err();
+    let call_result = match target {
+        Ok(target) => target
             .upstream
             .call_tool(&target.original_name, arguments)
             .await
-    }
-    .await;
+            .map_err(|error| error.to_string())
+            .and_then(check_tool_result),
+        Err(error) => Err(error.to_string()),
+    };
     match call_result {
         Ok(result) => {
             record_tool_call(
@@ -655,11 +658,11 @@ async fn call_real_tool(
                 response: success(id, result),
                 success: true,
                 error_message: None,
+                unknown_tool,
             }
         }
-        Err(err) => {
-            warn!(tool = %name, error = %err, "tools/call failed");
-            let error_message = err.to_string();
+        Err(error_message) => {
+            warn!(tool = %name, error = %error_message, "tools/call failed");
             record_tool_call(
                 &state.stats,
                 client_name,
@@ -673,8 +676,19 @@ async fn call_real_tool(
                 response: success(id, tool_error_result(error_message.clone())),
                 success: false,
                 error_message: Some(error_message),
+                unknown_tool,
             }
         }
+    }
+}
+
+/// Catches an upstream answer that no client could read as a tool result.
+fn check_tool_result(result: Value) -> std::result::Result<Value, String> {
+    let content_is_list = result.get("content").is_none_or(Value::is_array);
+    if result.is_object() && content_is_list {
+        Ok(result)
+    } else {
+        Err("upstream returned a malformed tool result".to_string())
     }
 }
 

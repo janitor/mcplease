@@ -114,39 +114,43 @@ pub fn client_name(params: &Value) -> Option<&str> {
     meta(params, CLIENT_INFO_KEY)?.get("name")?.as_str()
 }
 
-/// Adds what a result of this revision carries and an older one doesn't. None
-/// if the result is no object, which only a broken upstream returns.
-pub fn complete(method: &str, mut result: Value, server_info: Value) -> Option<Value> {
-    let fields = result.as_object_mut()?;
-    fields.insert("resultType".to_string(), json!("complete"));
-    if method == "tools/list" {
-        // Never fresh: reloads and tool toggles change the list at any time.
-        fields.insert("ttlMs".to_string(), json!(0));
-        fields.insert("cacheScope".to_string(), json!("private"));
-        if let Some(tools) = fields.get_mut("tools") {
-            remove_parameter_headers(tools);
+/// Adds what a result of this revision carries and an older one doesn't.
+pub fn complete(method: &str, mut result: Value, server_info: Value) -> Value {
+    if let Some(fields) = result.as_object_mut() {
+        fields.insert("resultType".to_string(), json!("complete"));
+        if method == "tools/list" {
+            // Never fresh: reloads and tool toggles change the list at any time.
+            fields.insert("ttlMs".to_string(), json!(0));
+            fields.insert("cacheScope".to_string(), json!("private"));
+            let tools = fields.get_mut("tools").and_then(Value::as_array_mut);
+            for tool in tools.into_iter().flatten() {
+                if let Some(schema) = tool.get_mut("inputSchema") {
+                    remove_parameter_headers(schema);
+                }
+            }
+        }
+        if method == "tools/call" {
+            // Required here; some upstreams send structuredContent alone.
+            fields.entry("content").or_insert_with(|| json!([]));
+        }
+        let meta = fields.entry("_meta").or_insert_with(|| json!({}));
+        if let Some(meta) = meta.as_object_mut() {
+            meta.insert(SERVER_INFO_KEY.to_string(), server_info);
         }
     }
-    let meta = fields.entry("_meta").or_insert_with(|| json!({}));
-    if let Some(meta) = meta.as_object_mut() {
-        meta.insert(SERVER_INFO_KEY.to_string(), server_info);
-    }
-    Some(result)
+    result
 }
 
-/// Drops `x-mcp-header` annotations from schemas: they promise that the server
-/// checks an `Mcp-Param-*` header against the argument, and mcplease doesn't.
-/// An annotation is text; a property of that name is a schema and stays.
-fn remove_parameter_headers(value: &mut Value) {
-    match value {
-        Value::Object(fields) => {
-            if fields.get("x-mcp-header").is_some_and(Value::is_string) {
-                fields.remove("x-mcp-header");
-            }
-            fields.values_mut().for_each(remove_parameter_headers);
+/// Drops the `x-mcp-header` annotations of an input schema: they promise that
+/// the server checks an `Mcp-Param-*` header against the argument, and mcplease
+/// doesn't. They are valid only on properties reached through `properties`.
+fn remove_parameter_headers(schema: &mut Value) {
+    let properties = schema.get_mut("properties").and_then(Value::as_object_mut);
+    for property in properties.into_iter().flat_map(|all| all.values_mut()) {
+        if let Some(property) = property.as_object_mut() {
+            property.remove("x-mcp-header");
         }
-        Value::Array(items) => items.iter_mut().for_each(remove_parameter_headers),
-        _ => {}
+        remove_parameter_headers(property);
     }
 }
 
@@ -164,9 +168,16 @@ pub fn discover(capabilities: Value) -> Value {
 /// only notifications mcplease has; None without a well-formed filter.
 pub fn wants_tool_changes(params: &Value) -> Option<bool> {
     let filter = params.get("notifications")?.as_object()?;
-    filter
-        .get("toolsListChanged")
-        .map_or(Some(false), Value::as_bool)
+    let flag = |name| filter.get(name).map_or(Some(false), Value::as_bool);
+    flag("promptsListChanged")?;
+    flag("resourcesListChanged")?;
+    if let Some(uris) = filter.get("resourceSubscriptions") {
+        uris.as_array()?
+            .iter()
+            .all(Value::is_string)
+            .then_some(())?;
+    }
+    flag("toolsListChanged")
 }
 
 /// The first message of a `subscriptions/listen` stream: what it will deliver.
