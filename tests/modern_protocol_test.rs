@@ -22,6 +22,7 @@ use mcplease::{
     session::ClientSessions,
     stats::StatsRecorder,
     storage::open_database,
+    tool_policy::set_tool_disabled,
     upstream::{BoxedUpstream, UpstreamTransport},
 };
 use serde_json::{json, Value};
@@ -71,7 +72,8 @@ fn router() -> ToolRouter {
             "nested": {
                 "const": {"x-mcp-header": "literal"},
                 "properties": {"zone": {"type": "string", "x-mcp-header": "Zone"}}
-            }
+            },
+            "list": {"items": {"anyOf": [{"type": "string", "x-mcp-header": "Item"}]}}
         }
     });
     let mut catalog = ToolCatalog::default();
@@ -395,6 +397,28 @@ async fn bad_tool_calls_are_protocol_errors() {
 }
 
 #[tokio::test]
+async fn a_removed_tool_is_unknown_even_if_it_was_disabled() {
+    let file = NamedTempFile::new().unwrap();
+    let connection = open_database(file.path()).unwrap();
+    for name in ["github_search", "github_absent"] {
+        set_tool_disabled(&connection, name, true).unwrap();
+    }
+    let service = app(
+        Arc::new(RwLock::new(router())),
+        ClientSessions::new(),
+        None,
+        Some(file.path().to_path_buf()),
+        ClientEventHub::new(),
+        None,
+    );
+    for (name, code) in [("github_search", -32000), ("github_absent", -32602)] {
+        let call = Modern::new("tools/call", json!({"name": name}));
+        let (_, value) = json_body(call.send_to(service.clone()).await).await;
+        assert_eq!(value["error"]["code"], code, "{name}");
+    }
+}
+
+#[tokio::test]
 async fn tool_results_always_have_content() {
     let call = |name: &str| Modern::new("tools/call", json!({"name": name})).send();
 
@@ -418,7 +442,8 @@ async fn listed_schemas_ask_for_no_parameter_headers() {
             "nested": {
                 "const": {"x-mcp-header": "literal"},
                 "properties": {"zone": {"type": "string"}}
-            }
+            },
+            "list": {"items": {"anyOf": [{"type": "string"}]}}
         })
     );
 }

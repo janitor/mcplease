@@ -143,14 +143,28 @@ pub fn complete(method: &str, mut result: Value, server_info: Value) -> Value {
 
 /// Drops the `x-mcp-header` annotations of an input schema: they promise that
 /// the server checks an `Mcp-Param-*` header against the argument, and mcplease
-/// doesn't. They are valid only on properties reached through `properties`.
+/// doesn't. Misplaced ones go too, as clients must hide a tool that has any.
 fn remove_parameter_headers(schema: &mut Value) {
-    let properties = schema.get_mut("properties").and_then(Value::as_object_mut);
-    for property in properties.into_iter().flat_map(|all| all.values_mut()) {
-        if let Some(property) = property.as_object_mut() {
-            property.remove("x-mcp-header");
+    match schema {
+        Value::Object(keywords) => {
+            keywords.remove("x-mcp-header");
+            for (keyword, value) in keywords {
+                match keyword.as_str() {
+                    // Literal data, not schemas.
+                    "const" | "enum" | "default" | "examples" => {}
+                    // Schemas by name, and any name is allowed.
+                    "properties" | "patternProperties" | "dependentSchemas" | "$defs"
+                    | "definitions" => {
+                        if let Some(schemas) = value.as_object_mut() {
+                            schemas.values_mut().for_each(remove_parameter_headers);
+                        }
+                    }
+                    _ => remove_parameter_headers(value),
+                }
+            }
         }
-        remove_parameter_headers(property);
+        Value::Array(schemas) => schemas.iter_mut().for_each(remove_parameter_headers),
+        _ => {}
     }
 }
 

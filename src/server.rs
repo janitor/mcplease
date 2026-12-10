@@ -618,7 +618,10 @@ async fn call_real_tool(
     client_name: &str,
     state: &AppState,
 ) -> ToolCallResponse {
-    if tool_disabled_in_storage(state.storage_path.clone(), name.clone()).await {
+    let target = state.router.read().await.call_target(&name);
+    let unknown_tool = target.is_err();
+    // A removed tool can still be marked disabled; it is unknown all the same.
+    if !unknown_tool && tool_disabled_in_storage(state.storage_path.clone(), name.clone()).await {
         warn!(tool = %name, "disabled tool call rejected");
         let error_message = format!("tool disabled: {name}");
         return ToolCallResponse {
@@ -632,8 +635,6 @@ async fn call_real_tool(
     let namespace = tool_namespace(&name);
     debug!(tool = %name, client = %client_name, "routing tools/call");
     let started = Instant::now();
-    let target = state.router.read().await.call_target(&name);
-    let unknown_tool = target.is_err();
     let call_result = match target {
         Ok(target) => target
             .upstream
