@@ -150,11 +150,11 @@ fn remove_parameter_headers(schema: &mut Value) {
             keywords.remove("x-mcp-header");
             for (keyword, value) in keywords {
                 match keyword.as_str() {
-                    // Literal data, not schemas.
-                    "const" | "enum" | "default" | "examples" => {}
+                    // Literal data and property names, not schemas.
+                    "const" | "enum" | "default" | "examples" | "dependentRequired" => {}
                     // Schemas by name, and any name is allowed.
-                    "properties" | "patternProperties" | "dependentSchemas" | "$defs"
-                    | "definitions" => {
+                    "properties" | "patternProperties" | "dependentSchemas" | "dependencies"
+                    | "$defs" | "definitions" => {
                         if let Some(schemas) = value.as_object_mut() {
                             schemas.values_mut().for_each(remove_parameter_headers);
                         }

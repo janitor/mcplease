@@ -66,6 +66,8 @@ fn router() -> ToolRouter {
     let mut search = Tool::new("search");
     search.input_schema = json!({
         "type": "object",
+        "dependentRequired": {"x-mcp-header": ["region"]},
+        "dependencies": {"x-mcp-header": ["region"]},
         "properties": {
             "region": {"type": "string", "x-mcp-header": "Region"},
             "x-mcp-header": {"type": "string"},
@@ -446,6 +448,12 @@ async fn listed_schemas_ask_for_no_parameter_headers() {
             "list": {"items": {"anyOf": [{"type": "string"}]}}
         })
     );
+    for keyword in ["dependentRequired", "dependencies"] {
+        assert_eq!(
+            value["result"]["tools"][0]["inputSchema"][keyword],
+            json!({"x-mcp-header": ["region"]})
+        );
+    }
 }
 
 #[tokio::test]
