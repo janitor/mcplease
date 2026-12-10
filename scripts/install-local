@@ -9,6 +9,7 @@ set -euo pipefail
 
 identity="mcplease local signing"
 formula="janitor/mcplease/mcplease"
+keychain="$HOME/Library/Keychains/login.keychain-db"
 
 # In a subshell, so the key file goes away however it ends.
 create_identity() (
@@ -32,19 +33,49 @@ CONF
   /usr/bin/openssl pkcs12 -export -inkey "$dir/key.pem" -in "$dir/cert.pem" \
     -name "$identity" -passout "pass:$password" -out "$dir/identity.p12"
   security import "$dir/identity.p12" -P "$password" -T /usr/bin/codesign \
-    -k "$HOME/Library/Keychains/login.keychain-db"
+    -k "$keychain"
 )
 
-if ! security find-identity -p codesigning | grep -qF "\"$identity\""; then
+# The certificate's fingerprint; a failed lookup ends the script, so it can't
+# pass for a missing certificate and create a second one.
+find_identity() {
+  local identities
+  identities="$(security find-identity -p codesigning "$keychain")" || return
+  awk -v name="\"$identity\"" 'index($0, name) { print $2 }' <<<"$identities" | sort -u
+}
+
+fingerprint="$(find_identity)"
+if [[ -z "$fingerprint" ]]; then
   create_identity
+  fingerprint="$(find_identity)"
+fi
+if [[ ! "$fingerprint" =~ ^[0-9A-F]{40}$ ]]; then
+  echo "Expected one \"$identity\" certificate in the login keychain, found: ${fingerprint:-none}" >&2
+  exit 1
+fi
+
+# Until the new build is signed, a failure puts the installed one back.
+binary="$(brew --prefix)/opt/mcplease/bin/mcplease"
+backup="$(mktemp -d)"
+finish() {
+  if [[ -e "$backup/mcplease" ]]; then
+    echo "The update failed; putting the previous mcplease back." >&2
+    cp -p "$backup/mcplease" "$binary.previous" && mv -f "$binary.previous" "$binary"
+  fi
+  rm -rf "$backup"
+}
+trap finish EXIT
+if [[ -e "$binary" ]]; then
+  cp -p "$binary" "$backup/mcplease"
 fi
 
 HOMEBREW_NO_AUTO_UPDATE=1 brew reinstall "$formula"
 
-binary="$(brew --prefix "$formula")/bin/mcplease"
 chmod u+w "$binary"
-codesign --force --sign "$identity" --identifier mcplease "$binary"
+codesign --force --sign "$fingerprint" --identifier mcplease "$binary"
 chmod u-w "$binary"
+codesign --verify --strict "$binary"
 codesign --display --requirements - "$binary"
+rm -f "$backup/mcplease"
 
 brew services restart "$formula"

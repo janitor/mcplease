@@ -85,7 +85,7 @@ cargo run -- --config ./config.yaml
 scripts/install-local
 ```
 
-It reinstalls the pushed `main` through Homebrew, signs the binary with a local certificate and restarts the service. Reading `op://` references needs Full Disk Access for `mcplease`; with this signature macOS keeps it across updates, while a plain `brew reinstall` loses it.
+It reinstalls the pushed `main` through Homebrew, signs the binary with a local certificate and restarts the service. Reading `op://` references needs Full Disk Access for `mcplease`; with this signature macOS keeps it across updates, while a plain `brew reinstall` loses it. After the first signed install, grant it once more: in System Settings, Full Disk Access, remove `mcplease`, add `$(brew --prefix mcplease)/bin/mcplease` and run `brew services restart mcplease`.
 
 ## TUI
 
