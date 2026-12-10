@@ -93,7 +93,7 @@ It reinstalls the pushed `main` through Homebrew, signs the binary with a local 
 cargo run -- tui --config ./config.yaml
 ```
 
-Use `Tab` to switch between upstream and tool screens. Tool rows are populated from the last successful daemon discovery. Disabling a tool hides it from `tools/list` and rejects `tools/call` immediately; no reload is required, and a running daemon tells its clients that the tool list changed.
+Use `Tab` to switch between upstream and tool screens. Tool rows are populated from the last successful daemon discovery. Disabling a tool hides it from `tools/list`, `search_tools` and `describe_tools` and rejects `tools/call` immediately; no reload is required, and a running daemon tells its clients that the tool list changed.
 
 ## Tool Search Surface
 

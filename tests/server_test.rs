@@ -659,6 +659,46 @@ async fn search_gateway_lists_active_upstreams() {
 }
 
 #[tokio::test]
+async fn describe_tools_leaves_out_disabled_tools() {
+    let mut catalog = ToolCatalog::default();
+    catalog
+        .add_upstream_tools("github", vec![tool("search"), tool("create_issue")])
+        .unwrap();
+    let file = NamedTempFile::new().unwrap();
+    let connection = open_database(file.path()).unwrap();
+    set_tool_disabled(&connection, "github_search", true).unwrap();
+
+    let response = app(
+        Arc::new(RwLock::new(ToolRouter::new(catalog, BTreeMap::new()))),
+        ClientSessions::new(),
+        None,
+        Some(file.path().to_path_buf()),
+        ClientEventHub::new(),
+        Some(Arc::new(SqliteFtsToolSearchIndex::new(
+            file.path().to_path_buf(),
+        ))),
+    )
+    .oneshot(rpc_at(
+        "/mcp/search",
+        "tools/call",
+        json!({
+            "name": "describe_tools",
+            "arguments": {"names": ["github_search", "github_create_issue"]}
+        }),
+    ))
+    .await
+    .unwrap();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let value: Value = serde_json::from_slice(&body).unwrap();
+    let tools = value["result"]["structuredContent"]["tools"]
+        .as_array()
+        .unwrap();
+
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "github_create_issue");
+}
+
+#[tokio::test]
 async fn search_clients_learn_the_upstreams_on_connecting() {
     let upstreams: BTreeMap<String, BoxedUpstream> = BTreeMap::from([(
         "github".to_string(),

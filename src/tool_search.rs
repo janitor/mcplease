@@ -131,6 +131,7 @@ fn search_query(connection: &Connection, query: &str, limit: usize) -> Result<Ve
                 bm25(tool_search_fts) AS score
             FROM tool_search_fts
             WHERE tool_search_fts MATCH ?1
+                AND exposed_name NOT IN (SELECT exposed_name FROM disabled_tools)
             ORDER BY score
             LIMIT ?2",
         )
@@ -156,6 +157,7 @@ fn search_query_for_upstream(
             FROM tool_search_fts
             WHERE tool_search_fts MATCH ?1
                 AND namespace = ?2
+                AND exposed_name NOT IN (SELECT exposed_name FROM disabled_tools)
             ORDER BY score
             LIMIT ?3",
         )
@@ -179,6 +181,7 @@ fn search_upstream(
                 0.0 AS score
             FROM tool_search_fts
             WHERE namespace = ?1
+                AND exposed_name NOT IN (SELECT exposed_name FROM disabled_tools)
             ORDER BY namespace, exposed_name
             LIMIT ?2",
         )

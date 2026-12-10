@@ -523,6 +523,9 @@ async fn handle_gateway_tool_call(
                     return Some(crate::mcp::error(id, -32602, error.to_string()));
                 }
             };
+            let disabled = disabled_names_from_storage(state.storage_path.clone())
+                .await
+                .unwrap_or_default();
             let tools = {
                 let router = state.router.read().await;
                 router
@@ -530,6 +533,7 @@ async fn handle_gateway_tool_call(
                     .list_tools()
                     .into_iter()
                     .filter(|tool| args.names.contains(&tool.name))
+                    .filter(|tool| !disabled.contains(&tool.name))
                     .collect::<Vec<_>>()
             };
             record_tool_call(

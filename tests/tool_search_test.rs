@@ -1,5 +1,6 @@
 use mcplease::{
     storage::open_database,
+    tool_policy::set_tool_disabled,
     tool_search::{
         rebuild_tool_search_index, SqliteFtsToolSearchIndex, ToolSearchDocument, ToolSearchIndex,
     },
@@ -124,4 +125,46 @@ fn sqlite_fts_index_filters_query_by_upstream() {
 
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].exposed_name, "slack_send_message");
+}
+
+#[test]
+fn disabled_tools_are_not_found_and_take_no_place_in_the_limit() {
+    let file = NamedTempFile::new().unwrap();
+    let index = SqliteFtsToolSearchIndex::new(file.path().to_path_buf());
+    index
+        .rebuild(&[
+            doc("github_a", "Search repositories"),
+            doc("github_b", "Search repositories"),
+        ])
+        .unwrap();
+    let connection = open_database(file.path()).unwrap();
+    let find = |query, upstream| -> Vec<String> {
+        let hits = index.search(query, upstream, 1).unwrap();
+        hits.into_iter().map(|hit| hit.exposed_name).collect()
+    };
+    let searches = [
+        (Some("repositories"), None),
+        (Some("repositories"), Some("github")),
+        (None, Some("github")),
+    ];
+
+    set_tool_disabled(&connection, "github_a", true).unwrap();
+    for (query, upstream) in searches {
+        assert_eq!(
+            find(query, upstream),
+            ["github_b"],
+            "{query:?} {upstream:?}"
+        );
+    }
+
+    // Both without a rebuild of the index.
+    set_tool_disabled(&connection, "github_a", false).unwrap();
+    set_tool_disabled(&connection, "github_b", true).unwrap();
+    for (query, upstream) in searches {
+        assert_eq!(
+            find(query, upstream),
+            ["github_a"],
+            "{query:?} {upstream:?}"
+        );
+    }
 }
