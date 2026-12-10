@@ -288,6 +288,9 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
         Some(tool_search_index.clone()),
     )));
 
+    // Before the sockets: a second daemon stops here and leaves them to the first.
+    let listener = TcpListener::bind(config.server.listen).await?;
+
     let socket_path = reload_socket_path(&config_path);
     let socket_path_for_cleanup = socket_path.clone();
     let manager_for_socket = manager.clone();
@@ -308,7 +311,6 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
 
     let shutdown_router = router.clone();
     let shutdown_events = events.clone();
-    let listener = TcpListener::bind(config.server.listen).await?;
     info!(listen = %config.server.listen, "mcplease listening");
 
     let server_result = serve(
