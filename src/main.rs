@@ -229,6 +229,10 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
         "config loaded"
     );
 
+    // First of all: a second daemon stops here, before it touches the sockets and
+    // the search index of the running one.
+    let listener = TcpListener::bind(config.server.listen).await?;
+
     // Shared runtime state is cheap to clone because the heavy data lives behind Arc/locks.
     let sessions = ClientSessions::new();
     let stats_recorder = if config.stats.enabled {
@@ -287,9 +291,6 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
         events.clone(),
         Some(tool_search_index.clone()),
     )));
-
-    // Before the sockets: a second daemon stops here and leaves them to the first.
-    let listener = TcpListener::bind(config.server.listen).await?;
 
     let socket_path = reload_socket_path(&config_path);
     let socket_path_for_cleanup = socket_path.clone();
