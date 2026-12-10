@@ -48,7 +48,10 @@ impl UpstreamTransport for EchoUpstream {
         Ok(vec![Tool::new("search")])
     }
 
-    async fn call_tool(&self, _original_name: &str, arguments: Value) -> Result<Value> {
+    async fn call_tool(&self, original_name: &str, arguments: Value) -> Result<Value> {
+        if original_name == "wrong_shape" {
+            return Ok(json!([]));
+        }
         Ok(json!({
             "content": [{"type": "text", "text": arguments.to_string()}],
             "_meta": {"upstream": "kept"}
@@ -57,9 +60,17 @@ impl UpstreamTransport for EchoUpstream {
 }
 
 fn router() -> ToolRouter {
+    let mut search = Tool::new("search");
+    search.input_schema = json!({
+        "type": "object",
+        "properties": {
+            "region": {"type": "string", "x-mcp-header": "Region"},
+            "x-mcp-header": {"type": "string"}
+        }
+    });
     let mut catalog = ToolCatalog::default();
     catalog
-        .add_upstream_tools("github", vec![Tool::new("search")])
+        .add_upstream_tools("github", vec![search, Tool::new("wrong_shape")])
         .unwrap();
     let mut upstreams: BTreeMap<String, BoxedUpstream> = BTreeMap::new();
     upstreams.insert("github".to_string(), Arc::new(EchoUpstream));
@@ -80,6 +91,8 @@ fn service(events: ClientEventHub) -> Router {
 /// A conforming modern request, to be bent by each test.
 struct Modern {
     headers: BTreeMap<&'static str, String>,
+    /// Sent after `headers`, so a name in both arrives twice.
+    repeated: Vec<(&'static str, &'static str)>,
     body: Value,
 }
 
@@ -103,11 +116,20 @@ impl Modern {
             "io.modelcontextprotocol/clientInfo": {"name": "modern-client", "version": "1"},
             CAPABILITIES_KEY: {}
         });
-        Self { headers, body }
+        Self {
+            headers,
+            repeated: Vec::new(),
+            body,
+        }
     }
 
     fn header(mut self, name: &'static str, value: &str) -> Self {
         self.headers.insert(name, value.to_string());
+        self
+    }
+
+    fn repeated_header(mut self, name: &'static str, value: &'static str) -> Self {
+        self.repeated.push((name, value));
         self
     }
 
@@ -135,6 +157,9 @@ impl Modern {
             .uri("/mcp")
             .header("content-type", "application/json");
         for (name, value) in self.headers {
+            request = request.header(name, value);
+        }
+        for (name, value) in self.repeated {
             request = request.header(name, value);
         }
         service
@@ -281,12 +306,10 @@ async fn unsupported_version_lists_the_supported_ones() {
 
 #[tokio::test]
 async fn missing_required_meta_is_invalid_params() {
-    for key in [VERSION_KEY, CAPABILITIES_KEY] {
-        Modern::new("tools/list", json!({}))
-            .without_meta(key)
-            .expect_error(StatusCode::BAD_REQUEST, -32602)
-            .await;
-    }
+    Modern::new("tools/list", json!({}))
+        .without_meta(CAPABILITIES_KEY)
+        .expect_error(StatusCode::BAD_REQUEST, -32602)
+        .await;
     Modern::new("tools/list", json!({}))
         .meta(VERSION_KEY, json!(20260728))
         .expect_error(StatusCode::BAD_REQUEST, -32602)
@@ -312,6 +335,91 @@ async fn headers_must_be_present_and_match_the_body() {
             .header(header, value)
             .expect_error(StatusCode::BAD_REQUEST, -32020)
             .await;
+    }
+}
+
+#[tokio::test]
+async fn a_header_must_come_exactly_once() {
+    // Absent from both the headers and the body is still absent.
+    Modern::new("tools/call", json!({}))
+        .expect_error(StatusCode::BAD_REQUEST, -32020)
+        .await;
+    for (header, value) in [
+        ("mcp-protocol-version", LEGACY),
+        ("mcp-method", "tools/list"),
+        ("mcp-name", "github_delete"),
+    ] {
+        Modern::new("tools/call", json!({"name": "github_search"}))
+            .repeated_header(header, value)
+            .expect_error(StatusCode::BAD_REQUEST, -32020)
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn bad_tool_calls_are_protocol_errors() {
+    for params in [
+        json!({"name": "github_absent"}),
+        json!({"name": "search_tools"}), // not on this surface
+        json!({"name": "github_search", "arguments": []}),
+    ] {
+        Modern::new("tools/call", params)
+            .expect_error(StatusCode::OK, -32602)
+            .await;
+    }
+    Modern::new("tools/call", json!({"name": "github_wrong_shape"}))
+        .expect_error(StatusCode::OK, -32603)
+        .await;
+}
+
+#[tokio::test]
+async fn listed_schemas_ask_for_no_parameter_headers() {
+    let (_, value) = Modern::new("tools/list", json!({})).send().await;
+    assert_eq!(
+        value["result"]["tools"][0]["inputSchema"]["properties"],
+        json!({"region": {"type": "string"}, "x-mcp-header": {"type": "string"}})
+    );
+}
+
+#[tokio::test]
+async fn only_the_body_selects_the_revision() {
+    // The header alone, or the older version in the body, is an older client.
+    for request in [
+        Modern::new("tools/list", json!({})).without_meta(VERSION_KEY),
+        Modern::new("tools/list", json!({}))
+            .meta(VERSION_KEY, json!(LEGACY))
+            .header("mcp-protocol-version", LEGACY),
+    ] {
+        let (status, value) = request.send().await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(value["result"]["tools"][0]["name"], "github_search");
+        assert!(value["result"].get("resultType").is_none());
+    }
+}
+
+#[tokio::test]
+async fn web_pages_of_other_sites_are_refused() {
+    for (origin, status) in [
+        ("https://example.com", StatusCode::FORBIDDEN),
+        ("http://localhost.example.com", StatusCode::FORBIDDEN),
+        ("null", StatusCode::FORBIDDEN),
+        ("http://localhost:6274", StatusCode::OK),
+        ("http://127.0.0.1:6274", StatusCode::OK),
+        ("http://[::1]:6274", StatusCode::OK),
+        ("vscode-file://vscode-app", StatusCode::OK),
+    ] {
+        let response = Modern::new("tools/list", json!({}))
+            .header("origin", origin)
+            .send_to(service(ClientEventHub::new()))
+            .await;
+        assert_eq!(response.status(), status, "{origin}");
+        assert_eq!(
+            response
+                .headers()
+                .contains_key("access-control-allow-origin"),
+            status == StatusCode::OK,
+            "{origin}"
+        );
     }
 }
 
@@ -404,9 +512,64 @@ async fn listen_sends_nothing_the_client_did_not_ask_for() {
 
 #[tokio::test]
 async fn listen_requires_a_filter() {
-    Modern::new("subscriptions/listen", json!({}))
-        .expect_error(StatusCode::OK, -32602)
-        .await;
+    for params in [
+        json!({}),
+        json!({"notifications": {"toolsListChanged": "true"}}),
+    ] {
+        Modern::new("subscriptions/listen", params)
+            .expect_error(StatusCode::OK, -32602)
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn open_streams_end_when_the_daemon_stops() {
+    let events = ClientEventHub::new();
+    let sessions = ClientSessions::new();
+    let session = sessions.register("legacy-client".to_string());
+    let service = app(
+        Arc::new(RwLock::new(router())),
+        sessions,
+        None,
+        None,
+        events.clone(),
+        None,
+    );
+    let mut streams = Vec::new();
+    for filter in [json!({"toolsListChanged": true}), json!({})] {
+        let response = Modern::new("subscriptions/listen", json!({"notifications": filter}))
+            .send_to(service.clone())
+            .await;
+        let mut stream = response.into_body().into_data_stream();
+        next_event(&mut stream).await;
+        streams.push(stream);
+    }
+    let legacy = Request::builder()
+        .uri("/mcp")
+        .header("accept", "text/event-stream")
+        .header("mcp-session-id", session)
+        .body(Body::empty())
+        .unwrap();
+    let legacy = service.oneshot(legacy).await.unwrap();
+    assert_eq!(legacy.status(), StatusCode::OK);
+
+    events.close();
+
+    for stream in &mut streams {
+        assert_eq!(
+            next_event(stream).await,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "result": {"resultType": "complete", "_meta": {SUBSCRIPTION_KEY: 7}}
+            })
+        );
+    }
+    streams.push(legacy.into_body().into_data_stream());
+    for stream in &mut streams {
+        let end = tokio::time::timeout(Duration::from_secs(2), stream.next()).await;
+        assert!(end.expect("the stream to end").is_none());
+    }
 }
 
 #[tokio::test]

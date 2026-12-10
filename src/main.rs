@@ -300,6 +300,7 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
     tokio::spawn(watch_config(config_path.clone(), manager));
 
     let shutdown_router = router.clone();
+    let shutdown_events = events.clone();
     let listener = TcpListener::bind(config.server.listen).await?;
     info!(listen = %config.server.listen, "mcplease listening");
 
@@ -314,7 +315,10 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
             Some(tool_search_index),
         ),
     )
-    .with_graceful_shutdown(shutdown_signal())
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        shutdown_events.close();
+    })
     .await;
 
     finish_server(

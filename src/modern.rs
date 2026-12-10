@@ -29,16 +29,19 @@ fn meta<'a>(params: &'a Value, key: &str) -> Option<&'a Value> {
     params.get("_meta")?.get(key)
 }
 
+/// A header sent exactly once, as text.
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    headers.get(name)?.to_str().ok()
+    let mut values = headers.get_all(name).iter();
+    match (values.next(), values.next()) {
+        (Some(value), None) => value.to_str().ok(),
+        _ => None,
+    }
 }
 
 /// Whether a request is of this revision or a later one, rather than from a
-/// client that opened with `initialize`. Versions are dates, so they compare
-/// as text.
-pub fn is_modern(headers: &HeaderMap, params: &Value) -> bool {
+/// client of the older one. Only the body tells.
+pub fn is_modern(params: &Value) -> bool {
     meta(params, VERSION_KEY).is_some_and(|version| version != PROTOCOL_VERSION)
-        || header(headers, "mcp-protocol-version").is_some_and(|version| version >= VERSION)
 }
 
 /// Checks a request's metadata and the headers that mirror its body. Every
@@ -92,7 +95,7 @@ fn check_header(
             let decoded = STANDARD.decode(encoded).ok();
             decoded.is_some() && decoded.as_deref() == body.map(str::as_bytes)
         }
-        None => raw == body,
+        None => raw.is_some() && raw == body,
     };
     if matches {
         return Ok(());
@@ -101,7 +104,7 @@ fn check_header(
         code: HEADER_MISMATCH,
         message: match raw {
             Some(_) => format!("Header mismatch: {name} does not match the request body"),
-            None => format!("Header mismatch: {name} is missing or malformed"),
+            None => format!("Header mismatch: {name} is missing, repeated or malformed"),
         },
         data: None,
     })
@@ -111,21 +114,40 @@ pub fn client_name(params: &Value) -> Option<&str> {
     meta(params, CLIENT_INFO_KEY)?.get("name")?.as_str()
 }
 
-/// Adds what a result of this revision carries and an older one doesn't.
-pub fn complete(method: &str, mut result: Value, server_info: Value) -> Value {
-    if let Some(fields) = result.as_object_mut() {
-        fields.insert("resultType".to_string(), json!("complete"));
-        if method == "tools/list" {
-            // Never fresh: reloads and tool toggles change the list at any time.
-            fields.insert("ttlMs".to_string(), json!(0));
-            fields.insert("cacheScope".to_string(), json!("private"));
-        }
-        let meta = fields.entry("_meta").or_insert_with(|| json!({}));
-        if let Some(meta) = meta.as_object_mut() {
-            meta.insert(SERVER_INFO_KEY.to_string(), server_info);
+/// Adds what a result of this revision carries and an older one doesn't. None
+/// if the result is no object, which only a broken upstream returns.
+pub fn complete(method: &str, mut result: Value, server_info: Value) -> Option<Value> {
+    let fields = result.as_object_mut()?;
+    fields.insert("resultType".to_string(), json!("complete"));
+    if method == "tools/list" {
+        // Never fresh: reloads and tool toggles change the list at any time.
+        fields.insert("ttlMs".to_string(), json!(0));
+        fields.insert("cacheScope".to_string(), json!("private"));
+        if let Some(tools) = fields.get_mut("tools") {
+            remove_parameter_headers(tools);
         }
     }
-    result
+    let meta = fields.entry("_meta").or_insert_with(|| json!({}));
+    if let Some(meta) = meta.as_object_mut() {
+        meta.insert(SERVER_INFO_KEY.to_string(), server_info);
+    }
+    Some(result)
+}
+
+/// Drops `x-mcp-header` annotations from schemas: they promise that the server
+/// checks an `Mcp-Param-*` header against the argument, and mcplease doesn't.
+/// An annotation is text; a property of that name is a schema and stays.
+fn remove_parameter_headers(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            if fields.get("x-mcp-header").is_some_and(Value::is_string) {
+                fields.remove("x-mcp-header");
+            }
+            fields.values_mut().for_each(remove_parameter_headers);
+        }
+        Value::Array(items) => items.iter_mut().for_each(remove_parameter_headers),
+        _ => {}
+    }
 }
 
 /// The `server/discover` result.
@@ -139,10 +161,12 @@ pub fn discover(capabilities: Value) -> Value {
 }
 
 /// Whether a `subscriptions/listen` request asks for tool list changes, the
-/// only notifications mcplease has; None without the required filter.
+/// only notifications mcplease has; None without a well-formed filter.
 pub fn wants_tool_changes(params: &Value) -> Option<bool> {
     let filter = params.get("notifications")?.as_object()?;
-    Some(filter.get("toolsListChanged") == Some(&Value::Bool(true)))
+    filter
+        .get("toolsListChanged")
+        .map_or(Some(false), Value::as_bool)
 }
 
 /// The first message of a `subscriptions/listen` stream: what it will deliver.
@@ -165,6 +189,16 @@ pub fn tools_list_changed(id: &JsonRpcId) -> String {
         "jsonrpc": "2.0",
         "method": "notifications/tools/list_changed",
         "params": {"_meta": {SUBSCRIPTION_ID_KEY: id}}
+    })
+    .to_string()
+}
+
+/// The last message of a `subscriptions/listen` stream that the server ends.
+pub fn subscription_closed(id: &JsonRpcId) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {"resultType": "complete", "_meta": {SUBSCRIPTION_ID_KEY: id}}
     })
     .to_string()
 }

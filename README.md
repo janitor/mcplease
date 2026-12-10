@@ -10,6 +10,7 @@ The MVP supports:
 - HTTP upstream MCP servers;
 - `initialize`, `tools/list`, and `tools/call`;
 - MCP revisions `2025-06-18` (`initialize` and sessions) and `2026-07-28` (per-request `_meta`, `server/discover`, `subscriptions/listen`) for clients, on the same endpoints; upstreams are spoken to in `2025-06-18`;
+- requests from web pages of other sites are refused (403); pages served from this machine, such as MCP Inspector, and native clients are allowed;
 - Agent Skills over MCP (`io.modelcontextprotocol/skills`, SEP-2640): `skills/list`, `skills/get`, `resources/list` and `resources/read` serve the skills in `skills/` (built into the binary), now `tool-discovery`, a copy of the installed one;
 - namespaced tools such as `github.search_repositories`;
 - per-upstream headers with `${ENV_VAR}` expansion.

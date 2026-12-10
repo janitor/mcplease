@@ -1,15 +1,17 @@
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
-use tokio::sync::{broadcast, RwLock};
+use tokio::sync::{broadcast, watch, RwLock};
 
 const HUB_CAPACITY: usize = 64;
 
 #[derive(Clone, Default)]
 pub struct ClientEventHub {
     inner: Arc<RwLock<HashMap<String, broadcast::Sender<String>>>>,
+    closed: Arc<watch::Sender<bool>>,
 }
 
 impl ClientEventHub {
@@ -60,6 +62,20 @@ impl ClientEventHub {
         let inner = self.inner.read().await;
         for sender in inner.values() {
             let _ = sender.send(payload.clone());
+        }
+    }
+
+    /// Ends every open event stream, so shutdown doesn't wait for clients to
+    /// disconnect.
+    pub fn close(&self) {
+        self.closed.send_replace(true);
+    }
+
+    /// Completes once the hub is closed.
+    pub fn closed(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut closed = self.closed.subscribe();
+        async move {
+            let _ = closed.wait_for(|closed| *closed).await;
         }
     }
 

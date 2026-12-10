@@ -1,10 +1,12 @@
 use std::{
-    collections::BTreeSet, convert::Infallible, path::PathBuf, sync::mpsc, sync::Arc, time::Instant,
+    collections::BTreeSet, convert::Infallible, future, path::PathBuf, sync::mpsc, sync::Arc,
+    time::Instant,
 };
 
 use axum::{
-    extract::State,
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    extract::{Request, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
+    middleware::{self, Next},
     response::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
@@ -21,7 +23,7 @@ use tokio::sync::{
     RwLock,
 };
 use tokio::task;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -40,8 +42,9 @@ use crate::{
     tool_policy::{disabled_tool_names, is_tool_disabled},
     tool_search::ToolSearchIndex,
     tool_surface::{
-        parse_call_tool_arguments, parse_describe_tools_arguments, parse_search_tools_arguments,
-        ToolSurface, CALL_TOOL_NAME, DESCRIBE_TOOLS_NAME, LIST_UPSTREAMS_NAME, SEARCH_TOOLS_NAME,
+        gateway_tools, parse_call_tool_arguments, parse_describe_tools_arguments,
+        parse_search_tools_arguments, ToolSurface, CALL_TOOL_NAME, DESCRIBE_TOOLS_NAME,
+        LIST_UPSTREAMS_NAME, SEARCH_TOOLS_NAME,
     },
 };
 
@@ -96,7 +99,38 @@ pub fn app(
 
     static_routes
         .merge(search_routes)
-        .layer(CorsLayer::permissive())
+        .layer(middleware::from_fn(refuse_other_sites))
+        .layer(
+            CorsLayer::permissive()
+                .allow_origin(AllowOrigin::predicate(|origin, _| is_local_origin(origin))),
+        )
+}
+
+/// Keeps web pages from calling tools with the user's credentials: any page in
+/// the user's browser can reach a port on this machine.
+async fn refuse_other_sites(request: Request, next: Next) -> Response {
+    match request.headers().get(header::ORIGIN) {
+        Some(origin) if !is_local_origin(origin) => {
+            warn!(?origin, "refused a request from another site");
+            StatusCode::FORBIDDEN.into_response()
+        }
+        _ => next.run(request).await,
+    }
+}
+
+/// A page served from this machine, such as MCP Inspector, or an app with its
+/// own URL scheme, which no web page can claim.
+fn is_local_origin(origin: &HeaderValue) -> bool {
+    let Ok(origin) = origin.to_str() else {
+        return false;
+    };
+    match origin.split_once("://") {
+        Some(("http" | "https", _)) => origin
+            .parse::<Uri>()
+            .is_ok_and(|uri| matches!(uri.host(), Some("localhost" | "127.0.0.1" | "[::1]"))),
+        Some(_) => true,
+        None => false,
+    }
 }
 
 async fn handle_mcp_get(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -120,7 +154,8 @@ async fn handle_mcp_get(State(state): State<AppState>, headers: HeaderMap) -> Re
         return StatusCode::NOT_FOUND.into_response();
     }
 
-    sse_response(event_payloads(state.events.subscribe(session_id).await))
+    let closed = state.events.closed();
+    sse_response(event_payloads(state.events.subscribe(session_id).await).take_until(closed))
 }
 
 async fn handle_mcp_post(
@@ -133,7 +168,7 @@ async fn handle_mcp_post(
     };
     debug!(method = %request.method, id = ?id, "received mcp request");
 
-    if modern::is_modern(&headers, &request.params) {
+    if modern::is_modern(&request.params) {
         return handle_modern_request(id, &headers, request, &state).await;
     }
     if request.method == "initialize" {
@@ -188,35 +223,60 @@ async fn handle_modern_request(
             None => error(
                 id,
                 -32602,
-                "subscriptions/listen requires params.notifications",
+                "subscriptions/listen requires a valid params.notifications",
             ),
         },
+        "tools/call" if !is_object_or_absent(request.params.get("arguments")) => {
+            error(id, -32602, "tools/call arguments must be an object")
+        }
+        "tools/call" if !is_known_tool(&request.params, state).await => {
+            error(id, -32602, "unknown tool")
+        }
         method => {
             let client_name = modern::client_name(&request.params).unwrap_or(UNKNOWN_CLIENT);
             dispatch(id, method, &request.params, client_name, state).await
         }
     };
-    response.result = response
-        .result
-        .map(|result| modern::complete(&request.method, result, server_info()));
+    if let Some(result) = response.result.take() {
+        response = match modern::complete(&request.method, result, server_info()) {
+            Some(result) => success(response.id, result),
+            None => error(response.id, -32603, "upstream returned a malformed result"),
+        };
+    }
     (modern::status(response.error.as_ref()), Json(response)).into_response()
 }
 
-/// The `subscriptions/listen` stream: an acknowledgment, then a notification
-/// for each tool list change if the client asked for them.
+fn is_object_or_absent(value: Option<&Value>) -> bool {
+    value.is_none_or(Value::is_object)
+}
+
+async fn is_known_tool(params: &Value, state: &AppState) -> bool {
+    let Some(name) = params.get("name").and_then(Value::as_str) else {
+        return false;
+    };
+    (state.surface.is_search_mode() && gateway_tools().iter().any(|tool| tool.name == name))
+        || state.router.read().await.call_target(name).is_ok()
+}
+
+/// The `subscriptions/listen` stream: an acknowledgment, a notification for
+/// each tool list change if the client asked for them, and a result when the
+/// daemon stops.
 async fn listen(id: JsonRpcId, tool_changes: bool, state: &AppState) -> Response {
-    let acknowledged = modern::acknowledged(&id, tool_changes);
-    let changed = modern::tools_list_changed(&id);
-    let first = stream::once(async move { acknowledged });
-    let messages = if tool_changes {
+    let changes = if tool_changes {
         // Subscribed before the acknowledgment goes out, so no change is missed.
         let changes = state.events.subscribe(Uuid::new_v4().to_string()).await;
-        first
-            .chain(event_payloads(changes).map(move |_| changed.clone()))
+        let changed = modern::tools_list_changed(&id);
+        event_payloads(changes)
+            .map(move |_| changed.clone())
             .boxed()
     } else {
-        first.chain(stream::pending()).boxed()
+        stream::pending().boxed()
     };
+    let messages = stream::once(future::ready(modern::acknowledged(&id, tool_changes)))
+        .chain(changes.take_until(state.events.closed()))
+        .chain(stream::once(future::ready(modern::subscription_closed(
+            &id,
+        ))));
     ([("x-accel-buffering", "no")], sse_response(messages)).into_response()
 }
 
