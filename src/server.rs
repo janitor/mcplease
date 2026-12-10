@@ -12,14 +12,18 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use futures_util::stream;
+use futures_util::{stream, Stream, StreamExt};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 use time::OffsetDateTime;
-use tokio::sync::{broadcast::error::RecvError, RwLock};
+use tokio::sync::{
+    broadcast::{error::RecvError, Receiver},
+    RwLock,
+};
 use tokio::task;
 use tower_http::cors::CorsLayer;
 use tracing::{debug, warn};
+use uuid::Uuid;
 
 use crate::{
     client_events::ClientEventHub,
@@ -28,6 +32,7 @@ use crate::{
         error, success, tool_error_result, JsonRpcId, JsonRpcRequest, JsonRpcResponse,
         PROTOCOL_VERSION,
     },
+    modern,
     router::ToolRouter,
     session::ClientSessions,
     skills,
@@ -115,22 +120,7 @@ async fn handle_mcp_get(State(state): State<AppState>, headers: HeaderMap) -> Re
         return StatusCode::NOT_FOUND.into_response();
     }
 
-    let rx = state.events.subscribe(session_id).await;
-    let stream = stream::unfold(rx, |mut rx| async move {
-        loop {
-            match rx.recv().await {
-                Ok(payload) => {
-                    return Some((Ok::<Event, Infallible>(Event::default().data(payload)), rx));
-                }
-                Err(RecvError::Lagged(_)) => continue,
-                Err(RecvError::Closed) => return None,
-            }
-        }
-    });
-
-    Sse::new(stream)
-        .keep_alive(KeepAlive::default())
-        .into_response()
+    sse_response(event_payloads(state.events.subscribe(session_id).await))
 }
 
 async fn handle_mcp_post(
@@ -138,44 +128,144 @@ async fn handle_mcp_post(
     headers: HeaderMap,
     Json(request): Json<JsonRpcRequest>,
 ) -> Response {
-    if request.id.is_none() {
+    let Some(id) = request.id.clone() else {
         return handle_notification(&request.method);
-    }
-
-    let id = request.id.unwrap();
+    };
     debug!(method = %request.method, id = ?id, "received mcp request");
 
-    match request.method.as_str() {
-        "initialize" => {
-            let client_name = client_name_from_initialize(&request.params);
-            let session_id = state.sessions.register(client_name.to_string());
-            debug!(client_name, %session_id, "registered mcp client session");
-            let mut response = json_response(success(
+    if modern::is_modern(&headers, &request.params) {
+        return handle_modern_request(id, &headers, request, &state).await;
+    }
+    if request.method == "initialize" {
+        return handle_initialize(id, &request.params, &state);
+    }
+    let client_name = resolve_client_name(&headers, &state.sessions);
+    json_response(dispatch(id, &request.method, &request.params, &client_name, &state).await)
+}
+
+fn handle_initialize(id: JsonRpcId, params: &Value, state: &AppState) -> Response {
+    let client_name = client_name_from_initialize(params);
+    let session_id = state.sessions.register(client_name.to_string());
+    debug!(client_name, %session_id, "registered mcp client session");
+    let mut response = json_response(success(
+        id,
+        json!({
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": capabilities(),
+            "serverInfo": server_info()
+        }),
+    ));
+    if let Ok(header_value) = HeaderValue::from_str(&session_id) {
+        response
+            .headers_mut()
+            .insert("mcp-session-id", header_value);
+    }
+    response
+}
+
+/// A request of revision 2026-07-28 (see `modern`).
+async fn handle_modern_request(
+    id: JsonRpcId,
+    headers: &HeaderMap,
+    request: JsonRpcRequest,
+    state: &AppState,
+) -> Response {
+    if let Err(rejection) = modern::validate(headers, &request) {
+        warn!(method = %request.method, error = %rejection.message, "rejected mcp request");
+        let response = JsonRpcResponse {
+            jsonrpc: "2.0".to_string(),
+            id,
+            result: None,
+            error: Some(rejection),
+        };
+        return (StatusCode::BAD_REQUEST, Json(response)).into_response();
+    }
+
+    let mut response = match request.method.as_str() {
+        "server/discover" => success(id, modern::discover(capabilities())),
+        "subscriptions/listen" => match modern::wants_tool_changes(&request.params) {
+            Some(tool_changes) => return listen(id, tool_changes, state).await,
+            None => error(
                 id,
-                json!({
-                    "protocolVersion": PROTOCOL_VERSION,
-                    "capabilities": {
-                        "tools": {
-                            "listChanged": true
-                        },
-                        "resources": {},
-                        "extensions": {
-                            (skills::EXTENSION): {}
-                        }
-                    },
-                    "serverInfo": {
-                        "name": "mcplease",
-                        "version": env!("CARGO_PKG_VERSION")
-                    }
-                }),
-            ));
-            if let Ok(header_value) = HeaderValue::from_str(&session_id) {
-                response
-                    .headers_mut()
-                    .insert("mcp-session-id", header_value);
-            }
-            response
+                -32602,
+                "subscriptions/listen requires params.notifications",
+            ),
+        },
+        method => {
+            let client_name = modern::client_name(&request.params).unwrap_or(UNKNOWN_CLIENT);
+            dispatch(id, method, &request.params, client_name, state).await
         }
+    };
+    response.result = response
+        .result
+        .map(|result| modern::complete(&request.method, result, server_info()));
+    (modern::status(response.error.as_ref()), Json(response)).into_response()
+}
+
+/// The `subscriptions/listen` stream: an acknowledgment, then a notification
+/// for each tool list change if the client asked for them.
+async fn listen(id: JsonRpcId, tool_changes: bool, state: &AppState) -> Response {
+    let acknowledged = modern::acknowledged(&id, tool_changes);
+    let changed = modern::tools_list_changed(&id);
+    let first = stream::once(async move { acknowledged });
+    let messages = if tool_changes {
+        // Subscribed before the acknowledgment goes out, so no change is missed.
+        let changes = state.events.subscribe(Uuid::new_v4().to_string()).await;
+        first
+            .chain(event_payloads(changes).map(move |_| changed.clone()))
+            .boxed()
+    } else {
+        first.chain(stream::pending()).boxed()
+    };
+    ([("x-accel-buffering", "no")], sse_response(messages)).into_response()
+}
+
+fn event_payloads(rx: Receiver<String>) -> impl Stream<Item = String> + Send {
+    stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(payload) => return Some((payload, rx)),
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => return None,
+            }
+        }
+    })
+}
+
+fn sse_response(messages: impl Stream<Item = String> + Send + 'static) -> Response {
+    Sse::new(messages.map(|message| Ok::<_, Infallible>(Event::default().data(message))))
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+fn capabilities() -> Value {
+    json!({
+        "tools": {
+            "listChanged": true
+        },
+        "resources": {},
+        "extensions": {
+            (skills::EXTENSION): {}
+        }
+    })
+}
+
+fn server_info() -> Value {
+    json!({
+        "name": "mcplease",
+        "version": env!("CARGO_PKG_VERSION")
+    })
+}
+
+/// The methods both protocol revisions have.
+async fn dispatch(
+    id: JsonRpcId,
+    method: &str,
+    params: &Value,
+    client_name: &str,
+    state: &AppState,
+) -> JsonRpcResponse {
+    match method {
         "tools/list" => {
             let (tools, catalog_generation) = {
                 let router = state.router.read().await;
@@ -190,7 +280,7 @@ async fn handle_mcp_post(
                 None => tools,
             };
             let tools = state.surface.visible_tools(tools);
-            json_response(success(
+            success(
                 id,
                 json!({
                     "tools": tools,
@@ -198,29 +288,25 @@ async fn handle_mcp_post(
                         "catalogGeneration": catalog_generation
                     }
                 }),
-            ))
+            )
         }
         "tools/call" => {
-            let name = request.params.get("name").and_then(Value::as_str);
-            let arguments = request
-                .params
+            let Some(name) = params.get("name").and_then(Value::as_str) else {
+                warn!("tools/call missing params.name");
+                return error(id, -32602, "tools/call requires params.name");
+            };
+            let arguments = params
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
 
-            let Some(name) = name else {
-                warn!("tools/call missing params.name");
-                return json_response(error(id, -32602, "tools/call requires params.name"));
-            };
-
-            let client_name = resolve_client_name(&headers, &state.sessions);
             if state.surface.is_search_mode() {
                 if let Some(response) = handle_gateway_tool_call(
                     id.clone(),
                     name,
                     arguments.clone(),
-                    &client_name,
-                    &state,
+                    client_name,
+                    state,
                 )
                 .await
                 {
@@ -228,23 +314,23 @@ async fn handle_mcp_post(
                 }
             }
 
-            call_real_tool(id, name.to_string(), arguments, &client_name, &state)
+            call_real_tool(id, name.to_string(), arguments, client_name, state)
                 .await
                 .response
         }
-        "skills/list" => json_response(success(id, skills::list())),
-        "skills/get" => json_response(match skills::get(&request.params) {
+        "skills/list" => success(id, skills::list()),
+        "skills/get" => match skills::get(params) {
             Ok(result) => success(id, result),
             Err(message) => error(id, -32602, message),
-        }),
-        "resources/list" => json_response(success(id, skills::resources())),
-        "resources/read" => json_response(match skills::read(&request.params) {
+        },
+        "resources/list" => success(id, skills::resources()),
+        "resources/read" => match skills::read(params) {
             Ok(result) => success(id, result),
             Err(message) => error(id, -32602, message),
-        }),
+        },
         other => {
             warn!(method = %other, "unknown mcp method");
-            json_response(error(id, -32601, format!("method not found: {other}")))
+            error(id, -32601, format!("method not found: {other}"))
         }
     }
 }
@@ -269,7 +355,7 @@ async fn handle_gateway_tool_call(
     arguments: Value,
     client_name: &str,
     state: &AppState,
-) -> Option<Response> {
+) -> Option<JsonRpcResponse> {
     match name {
         SEARCH_TOOLS_NAME => {
             let started = Instant::now();
@@ -286,11 +372,7 @@ async fn handle_gateway_tool_call(
                         false,
                         Some(error.to_string()),
                     );
-                    return Some(json_response(crate::mcp::error(
-                        id,
-                        -32602,
-                        error.to_string(),
-                    )));
+                    return Some(crate::mcp::error(id, -32602, error.to_string()));
                 }
             };
             let Some(index) = state.surface.search_index() else {
@@ -303,11 +385,7 @@ async fn handle_gateway_tool_call(
                     false,
                     Some("tool search is not enabled".to_string()),
                 );
-                return Some(json_response(crate::mcp::error(
-                    id,
-                    -32000,
-                    "tool search is not enabled",
-                )));
+                return Some(crate::mcp::error(id, -32000, "tool search is not enabled"));
             };
             let (result, stats_success, error_message) =
                 match tokio::task::spawn_blocking(move || {
@@ -349,7 +427,7 @@ async fn handle_gateway_tool_call(
                 stats_success,
                 error_message,
             );
-            Some(json_response(success(id, result)))
+            Some(success(id, result))
         }
         DESCRIBE_TOOLS_NAME => {
             let started = Instant::now();
@@ -366,11 +444,7 @@ async fn handle_gateway_tool_call(
                         false,
                         Some(error.to_string()),
                     );
-                    return Some(json_response(crate::mcp::error(
-                        id,
-                        -32602,
-                        error.to_string(),
-                    )));
+                    return Some(crate::mcp::error(id, -32602, error.to_string()));
                 }
             };
             let tools = {
@@ -392,7 +466,7 @@ async fn handle_gateway_tool_call(
                 None,
             );
             let text = serde_json::to_string_pretty(&tools).unwrap_or_else(|_| "[]".to_string());
-            Some(json_response(success(
+            Some(success(
                 id,
                 json!({
                     "content": [{
@@ -402,7 +476,7 @@ async fn handle_gateway_tool_call(
                     "structuredContent": {"tools": tools},
                     "isError": false
                 }),
-            )))
+            ))
         }
         CALL_TOOL_NAME => {
             let started = Instant::now();
@@ -419,11 +493,7 @@ async fn handle_gateway_tool_call(
                         false,
                         Some(error.to_string()),
                     );
-                    return Some(json_response(crate::mcp::error(
-                        id,
-                        -32602,
-                        error.to_string(),
-                    )));
+                    return Some(crate::mcp::error(id, -32602, error.to_string()));
                 }
             };
             let outcome = call_real_tool(id, args.name, args.arguments, client_name, state).await;
@@ -456,7 +526,7 @@ async fn handle_gateway_tool_call(
             );
             let text =
                 serde_json::to_string_pretty(&upstreams).unwrap_or_else(|_| "[]".to_string());
-            Some(json_response(success(
+            Some(success(
                 id,
                 json!({
                     "content": [{
@@ -466,14 +536,14 @@ async fn handle_gateway_tool_call(
                     "structuredContent": {"upstreams": upstreams},
                     "isError": false
                 }),
-            )))
+            ))
         }
         _ => None,
     }
 }
 
 struct ToolCallResponse {
-    response: Response,
+    response: JsonRpcResponse,
     success: bool,
     error_message: Option<String>,
 }
@@ -489,7 +559,7 @@ async fn call_real_tool(
         warn!(tool = %name, "disabled tool call rejected");
         let error_message = format!("tool disabled: {name}");
         return ToolCallResponse {
-            response: json_response(error(id, -32000, error_message.clone())),
+            response: error(id, -32000, error_message.clone()),
             success: false,
             error_message: Some(error_message),
         };
@@ -522,7 +592,7 @@ async fn call_real_tool(
                 None,
             );
             ToolCallResponse {
-                response: json_response(success(id, result)),
+                response: success(id, result),
                 success: true,
                 error_message: None,
             }
@@ -540,7 +610,7 @@ async fn call_real_tool(
                 Some(error_message.clone()),
             );
             ToolCallResponse {
-                response: json_response(success(id, tool_error_result(error_message.clone()))),
+                response: success(id, tool_error_result(error_message.clone())),
                 success: false,
                 error_message: Some(error_message),
             }

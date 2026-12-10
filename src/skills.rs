@@ -128,7 +128,7 @@ pub fn resources() -> Value {
             resource
         })
         .collect();
-    json!({ "resources": resources })
+    complete(json!({ "resources": resources }))
 }
 
 /// `resources/read` for a served file, or an error message.

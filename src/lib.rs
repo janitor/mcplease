@@ -6,6 +6,7 @@ pub mod editor;
 pub mod error;
 pub mod logging;
 pub mod mcp;
+pub mod modern;
 pub mod oauth;
 pub mod registry;
 pub mod reload;
